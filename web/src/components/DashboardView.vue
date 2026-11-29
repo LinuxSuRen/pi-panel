@@ -174,7 +174,12 @@ function gpioLabel(gpio) {
         </button>
       </div>
       <div v-else class="switch-list">
-        <article v-for="gpio in switchGPIOs" :key="gpio.pin" class="switch-row">
+        <article
+          v-for="gpio in switchGPIOs"
+          :key="gpio.pin"
+          class="switch-row"
+          :class="{ 'switch-row--on': isOn(gpio) }"
+        >
           <div class="switch-row__info">
             <strong>{{ gpioLabel(gpio) }}</strong>
             <span>GPIO {{ gpio.pin }} · {{ gpio.inverted ? '低电平开启' : '高电平开启' }}</span>
