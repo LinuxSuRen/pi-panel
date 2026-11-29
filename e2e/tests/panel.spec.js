@@ -6,10 +6,34 @@ test.describe.configure({ mode: 'serial' })
 const initialPassword = () =>
   readFileSync(new URL('../.tmp/initial-admin-password', import.meta.url), 'utf8').trim()
 
+async function blockDashboardStream(page) {
+  await page.route('**/api/dashboard/stream', route => route.abort())
+}
+
+async function loginWith(page, password, { blockStream = true } = {}) {
+  if (blockStream) await blockDashboardStream(page)
+  await page.getByLabel('密码').fill(password)
+  await page.getByRole('button', { name: '登录' }).click()
+}
+
+async function expectDashboard(page) {
+  await expect(page.getByRole('heading', { name: '面板概览' })).toBeVisible()
+  await expect(page.getByText('个引脚已开启')).toBeVisible()
+}
+
+async function loginAndOpenGPIO(page) {
+  await page.goto('/')
+  await loginWith(page, 'E2e-Passw0rd!')
+  await expectDashboard(page)
+  await page.getByRole('button', { name: 'GPIO 管理' }).click()
+  await expect(page.getByRole('tab', { name: /已命名/ })).toBeVisible()
+}
+
 test('bootstrap, alias and GPIO level flow', async ({ page }) => {
   const initial = initialPassword()
 
   await page.goto('/')
+  await blockDashboardStream(page)
   await expect(page.getByRole('heading', { name: 'pi-panel' })).toBeVisible()
 
   await page.getByLabel('密码').fill('wrong-password')
@@ -24,7 +48,9 @@ test('bootstrap, alias and GPIO level flow', async ({ page }) => {
   await page.getByLabel('新密码', { exact: true }).fill('E2e-Passw0rd!')
   await page.getByLabel('确认新密码').fill('E2e-Passw0rd!')
   await page.getByRole('button', { name: '保存新密码' }).click()
-  await expect(page.getByText('个引脚已开启')).toBeVisible()
+  await expectDashboard(page)
+
+  await page.getByRole('button', { name: 'GPIO 管理' }).click()
   await expect(page.getByRole('tab', { name: /已命名/ })).toHaveAttribute('aria-selected', 'true')
   await expect(page.getByText('还没有已命名的引脚')).toBeVisible()
   await page.getByRole('tab', { name: /全部引脚/ }).click()
@@ -42,7 +68,8 @@ test('bootstrap, alias and GPIO level flow', async ({ page }) => {
   await expect(card.getByText('高电平', { exact: true })).toBeVisible()
 
   await page.reload()
-  await expect(page.getByText('个引脚已开启')).toBeVisible()
+  await expectDashboard(page)
+  await page.getByRole('button', { name: 'GPIO 管理' }).click()
   await expect(page.getByRole('tab', { name: /全部引脚/ })).toHaveAttribute('aria-selected', 'true')
   const restored = page.locator('article', { hasText: 'GPIO 17' })
   await expect(restored.getByRole('heading', { name: '摄像头开关' })).toBeVisible()
@@ -56,10 +83,7 @@ test('bootstrap, alias and GPIO level flow', async ({ page }) => {
 })
 
 test('aliased tab and inverted relay semantics', async ({ page }) => {
-  await page.goto('/')
-  await page.getByLabel('密码').fill('E2e-Passw0rd!')
-  await page.getByRole('button', { name: '登录' }).click()
-  await expect(page.getByText('个引脚已开启')).toBeVisible()
+  await loginAndOpenGPIO(page)
 
   const aliasedTab = page.getByRole('tab', { name: /已命名/ })
   const allTab = page.getByRole('tab', { name: /全部引脚/ })
@@ -96,7 +120,8 @@ test('aliased tab and inverted relay semantics', async ({ page }) => {
   await expect(toggle).toHaveAttribute('aria-checked', 'true')
 
   await page.reload()
-  await expect(page.getByText('个引脚已开启')).toBeVisible()
+  await expectDashboard(page)
+  await page.getByRole('button', { name: 'GPIO 管理' }).click()
   await expect(allTab).toHaveAttribute('aria-selected', 'true')
   const restored = page.locator('article', { hasText: 'GPIO 17' })
   await expect(restored.getByRole('switch')).toHaveAttribute('aria-checked', 'true')
@@ -108,16 +133,14 @@ test('aliased tab and inverted relay semantics', async ({ page }) => {
   await aliasedTab.click()
   await expect(page.locator('article')).toHaveCount(1)
   await page.reload()
-  await expect(page.getByText('个引脚已开启')).toBeVisible()
+  await expectDashboard(page)
+  await page.getByRole('button', { name: 'GPIO 管理' }).click()
   await expect(aliasedTab).toHaveAttribute('aria-selected', 'true')
   await expect(page.locator('article')).toHaveCount(1)
 })
 
 test('temporary switch and scheduled task page', async ({ page }) => {
-  await page.goto('/')
-  await page.getByLabel('密码').fill('E2e-Passw0rd!')
-  await page.getByRole('button', { name: '登录' }).click()
-  await expect(page.getByText('个引脚已开启')).toBeVisible()
+  await loginAndOpenGPIO(page)
 
   await page.getByRole('tab', { name: /全部引脚/ }).click()
   const card = page.locator('article', { hasText: 'GPIO 18' })
@@ -149,15 +172,11 @@ test('temporary switch and scheduled task page', async ({ page }) => {
   await expect(row).toHaveCount(0)
 
   await page.getByRole('button', { name: '返回面板' }).click()
-  await expect(page.getByText('个引脚已开启')).toBeVisible()
+  await expectDashboard(page)
 })
 
 test('board layout identifies pins and roles', async ({ page }) => {
-  await page.goto('/')
-  await page.getByLabel('密码').fill('E2e-Passw0rd!')
-  await page.getByRole('button', { name: '登录' }).click()
-  await expect(page.getByText('个引脚已开启')).toBeVisible()
-
+  await loginAndOpenGPIO(page)
   await page.getByRole('button', { name: 'GPIO 布局' }).click()
   await expect(page.locator('.board-page h1')).toBeVisible()
   await expect(page.getByRole('heading', { name: /Pin GPIO 排针/ })).toBeVisible()
@@ -179,9 +198,8 @@ test('board layout identifies pins and roles', async ({ page }) => {
 
 test('system settings configure thermal protection', async ({ page }) => {
   await page.goto('/')
-  await page.getByLabel('密码').fill('E2e-Passw0rd!')
-  await page.getByRole('button', { name: '登录' }).click()
-  await expect(page.getByText('个引脚已开启')).toBeVisible()
+  await loginWith(page, 'E2e-Passw0rd!')
+  await expectDashboard(page)
 
   await page.getByRole('button', { name: '系统设置' }).click()
   await expect(page.getByRole('heading', { name: 'SoC 高温保护' })).toBeVisible()
@@ -196,7 +214,7 @@ test('system settings configure thermal protection', async ({ page }) => {
   await expect(page.getByText('高温保护设置已保存')).toBeVisible()
 
   await page.reload()
-  await expect(page.getByText('个引脚已开启')).toBeVisible()
+  await expectDashboard(page)
   await page.getByRole('button', { name: '系统设置' }).click()
   await expect(page.getByLabel('关机温度（°C）')).toHaveValue('88')
   await expect(page.getByLabel('解除温度（°C）')).toHaveValue('76')
@@ -204,6 +222,69 @@ test('system settings configure thermal protection', async ({ page }) => {
   await page.getByRole('button', { name: '填入默认值' }).click()
   await page.getByRole('button', { name: '保存设置' }).click()
   await expect(page.getByLabel('关机温度（°C）')).toHaveValue('85')
+})
+
+test('dashboard shows host usage and managed sensors', async ({ page }) => {
+  await page.route('**/api/metrics', async route => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        data: {
+          cpu_percent: 17.3,
+          memory: { total_bytes: 1024 * 1024 * 1024, used_bytes: 642 * 1024 * 1024, percent: 62.7 },
+          disk: { total_bytes: 16 * 1024 * 1024 * 1024, used_bytes: 12 * 1024 * 1024 * 1024, percent: 75 }
+        }
+      })
+    })
+  })
+  await page.route('**/api/sensors', async route => {
+    const response = await route.fetch()
+    const payload = await response.json()
+    if (route.request().method() === 'GET') {
+      payload.data.discovered = [{ address: '28-0316a4b1c2d3', celsius: 23.5 }]
+      payload.data.sensors = (payload.data.sensors || []).map(item => ({
+        ...item,
+        reading: item.enabled
+          ? { celsius: 23.5, address: item.address || '28-0316a4b1c2d3', source: '1-wire' }
+          : undefined
+      }))
+    }
+    await route.fulfill({ response, json: payload })
+  })
+
+  await page.goto('/')
+  await loginWith(page, 'E2e-Passw0rd!')
+  await expectDashboard(page)
+  await expect(page.locator('.metric-card', { hasText: 'CPU 用量' })).toContainText('17.3%')
+  await expect(page.locator('.metric-card', { hasText: '内存用量' })).toContainText('62.7%')
+  await expect(page.locator('.metric-card', { hasText: '磁盘用量' })).toContainText('75.0%')
+
+  await page.getByRole('button', { name: '传感器', exact: true }).click()
+  await expect(page.getByRole('heading', { name: '传感器管理' })).toBeVisible()
+  await page.getByRole('button', { name: '添加传感器' }).click()
+  await page.getByLabel('名称').fill('环境温度')
+  await page.getByLabel('型号').selectOption('ds18b20')
+  await page.getByLabel('GPIO 引脚').selectOption('4')
+  await page.getByLabel('设备地址（可选）').fill('28-0316a4b1c2d3')
+  await page.getByRole('button', { name: '保存' }).click()
+
+  let row = page.locator('.sensor-row', { hasText: '环境温度' })
+  await expect(row).toContainText('GPIO 4')
+  await expect(row).toContainText('23.5°C')
+
+  await page.getByRole('button', { name: '返回面板' }).click()
+  await expect(page.locator('.sensor-reading', { hasText: '环境温度' })).toContainText('23.5°C')
+
+  await page.getByRole('button', { name: '传感器', exact: true }).click()
+  row = page.locator('.sensor-row', { hasText: '环境温度' })
+  await row.getByRole('button', { name: '编辑' }).click()
+  await page.getByLabel('名称').fill('机箱温度')
+  await page.getByRole('button', { name: '保存' }).click()
+  await expect(page.locator('.sensor-row', { hasText: '机箱温度' })).toHaveCount(1)
+
+  await page.locator('.sensor-row', { hasText: '机箱温度' }).getByRole('button', { name: '删除' }).click()
+  await expect(page.locator('.sensor-row')).toHaveCount(0)
 })
 
 test('system temperature and bus status are displayed when available', async ({ page }) => {
@@ -224,9 +305,8 @@ test('system temperature and bus status are displayed when available', async ({ 
   })
 
   await page.goto('/')
-  await page.getByLabel('密码').fill('E2e-Passw0rd!')
-  await page.getByRole('button', { name: '登录' }).click()
-  await expect(page.getByText('个引脚已开启')).toBeVisible()
+  await loginWith(page, 'E2e-Passw0rd!')
+  await expectDashboard(page)
 
   await expect(page.locator('.chip--temp')).toHaveText('42.8°C')
   await page.getByRole('button', { name: 'GPIO 布局' }).click()
@@ -241,18 +321,69 @@ test('system temperature and bus status are displayed when available', async ({ 
   await expect(page.locator('.bus-item', { hasText: 'UART' })).toContainText('串口已被内核控制台占用')
 })
 
+test('dashboard updates from the live stream', async ({ page }) => {
+  const event = cpu => `event: snapshot\ndata: ${JSON.stringify({
+    data: {
+      metrics: {
+        cpu_percent: cpu,
+        memory: { total_bytes: 1024, used_bytes: 512, percent: 50 },
+        disk: { total_bytes: 2048, used_bytes: 1024, percent: 50 }
+      },
+      at: new Date().toISOString()
+    }
+  })}\n\n`
+
+  await page.goto('/')
+  await page.route('**/api/dashboard/stream', async route => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'text/event-stream',
+      headers: { 'Cache-Control': 'no-cache' },
+      body: `${event(11.1)}${event(88.8)}retry: 10000\n\n`
+    })
+  })
+  await loginWith(page, 'E2e-Passw0rd!', { blockStream: false })
+  await expectDashboard(page)
+
+  await expect(page.locator('.dashboard-live')).toContainText('实时连接')
+  const cpuCard = page.locator('.metric-card', { hasText: 'CPU 用量' })
+  await expect(cpuCard).toContainText('88.8%')
+})
+
+test('dashboard shows named switches even when they are off', async ({ page }) => {
+  await loginAndOpenGPIO(page)
+  await page.getByRole('tab', { name: /全部引脚/ }).click()
+  const card = page.locator('article', { hasText: 'GPIO 22' })
+  await card.getByRole('button', { name: /设置.*别名/ }).click()
+  await page.getByLabel('别名', { exact: true }).fill('仪表灯')
+  await page.getByRole('button', { name: '保存' }).click()
+  await expect(card.getByRole('heading', { name: '仪表灯' })).toBeVisible()
+
+  const gpioSwitch = card.getByRole('switch')
+  if ((await gpioSwitch.getAttribute('aria-checked')) === 'true') await gpioSwitch.click()
+  await expect(gpioSwitch).toHaveAttribute('aria-checked', 'false')
+
+  await page.getByRole('button', { name: '返回面板' }).click()
+  const row = page.locator('.switch-row', { hasText: '仪表灯' })
+  await expect(row).toBeVisible()
+  await expect(row).toContainText('已关闭')
+  await expect(row.getByRole('switch')).toHaveAttribute('aria-checked', 'false')
+  await row.getByRole('switch').click()
+  await expect(row.getByRole('switch')).toHaveAttribute('aria-checked', 'true')
+})
+
 test('layout does not overflow at 320px', async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 800 })
   await page.goto('/')
-  await page.getByLabel('密码').fill('E2e-Passw0rd!')
-  await page.getByRole('button', { name: '登录' }).click()
-  await expect(page.getByText('个引脚已开启')).toBeVisible()
+  await loginWith(page, 'E2e-Passw0rd!')
+  await expectDashboard(page)
 
   const overflow = await page.evaluate(
     () => document.documentElement.scrollWidth - document.documentElement.clientWidth
   )
   expect(overflow).toBeLessThanOrEqual(0)
 
+  await page.getByRole('button', { name: 'GPIO 管理' }).click()
   await page.locator('article', { hasText: 'GPIO 17' }).getByRole('button', { name: /设置.*别名/ }).click()
   await expect(page.getByRole('heading', { name: '引脚设置' })).toBeVisible()
   const dialog = await page.getByRole('dialog').boundingBox()

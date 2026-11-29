@@ -4,7 +4,7 @@
   <img src="docs/logo.svg" width="112" alt="pi-panel logo" />
 </p>
 
-<p align="center">自托管的树莓派 GPIO 管理面板：在浏览器里设置引脚高低电平，给每个引脚起一个人能记住的名字。</p>
+<p align="center">自托管的树莓派设备管理面板：浏览器里管理 GPIO、传感器读数、CPU/内存/磁盘用量、定时任务与高温保护，单二进制部署。</p>
 
 <p align="center">
   <a href="https://github.com/LinuxSuRen/pi-panel/actions/workflows/ci.yml"><img src="https://github.com/LinuxSuRen/pi-panel/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
@@ -15,22 +15,25 @@
 
 ---
 
-pi-panel 是一个**单二进制**的树莓派管理面板。Go 后端直接操作 Linux GPIO 字符设备，Vue 3 前端内嵌在同一个可执行文件里；启动后打开浏览器，就能把 GPIO 17 这样的编号变成「摄像头开关」，并用一个开关控制高低电平。
+pi-panel 是一个**单二进制**的树莓派设备管理面板。Go 后端直接操作 Linux GPIO 字符设备，并读取系统、总线与传感器状态；Vue 3 前端内嵌在同一个可执行文件里。启动后打开浏览器，就能把 GPIO 17 这样的编号变成「摄像头开关」，用一个开关控制高低电平，并在首页同时看到温度、CPU、内存、磁盘用量和已开启的设备。
 
-当前阶段聚焦：**GPIO 输出控制、硬件识别、总线状态、别名、电平语义与自动化**。已在真实的 **Raspberry Pi 2 Model B Rev 1.1**（Raspbian 13 / Linux 6.18 armv7）上完成高低电平、别名持久化、重启恢复的实测。
+当前阶段聚焦：**首页总览、GPIO 输出控制、DS18B20 读数传感器、系统资源监控、硬件识别、总线状态、别名、电平语义与自动化**。已在真实的 **Raspberry Pi 2 Model B Rev 1.1**（Raspbian 13 / Linux 6.18 armv7）上完成高低电平、别名持久化、重启恢复的实测。
 
-![GPIO 管理面板](docs/screenshots/dashboard.png)
+![面板概览](docs/screenshots/dashboard.png)
 
 ![树莓派引脚布局](docs/screenshots/board.png)
 
 <p align="center">
-  <img src="docs/screenshots/mobile.png" width="320" alt="移动端 GPIO 面板" />
+  <img src="docs/screenshots/mobile.png" width="320" alt="移动端设备管理面板" />
 </p>
 
 ## 当前能力
 
 | 能力 | 说明 |
 |---|---|
+| 首页总览 | 登录后默认进入 dashboard，集中展示 SoC 温度、CPU/内存/磁盘用量、传感器读数与已命名/已操作的电子开关（含关闭状态）；通过 SSE 每 2 秒推送实时数据，可直接从首页切换设备 |
+| 读数传感器 | 管理 DS18B20（1-Wire）传感器：名称、型号、GPIO 引脚与可选设备地址；添加/编辑时自动写入 1-Wire 启动配置并备份，读取 sysfs `t=` 值并校验 CRC，支持启用、停用、修改与删除 |
+| 资源监控 | 读取 `/proc/stat`、`/proc/meminfo` 与根文件系统 `statfs`，展示 CPU、内存、磁盘百分比及容量；短缓存避免频繁采样 |
 | 硬件识别 | 从设备树与 `/proc/cpuinfo` 解析型号、修订版本、处理器、内存和制造商，自动适配 26-pin / 40-pin 排针 |
 | 设备温度 | 读取 Linux thermal sysfs 的 SoC 温度，在顶栏、状态栏和引脚布局页展示；无传感器时自动隐藏 |
 | 高温保护 | 系统设置中启用 SoC 高温自动关机：默认 85°C 触发、75°C 解除、10 秒检测、连续 3 次确认；阈值均可修改 |
@@ -41,7 +44,7 @@ pi-panel 是一个**单二进制**的树莓派管理面板。Go 后端直接操�
 | 分组视图 | 「已命名」与「全部引脚」两个标签页；默认展示「已命名」，选择会保存在浏览器本地 |
 | 临时开启 | 卡片上可选 5/10/30/60 分钟，默认 10 分钟；到点自动关闭，提前手动切换会取消定时器 |
 | 定时任务 | 独立页面管理一次性、每天、每周任务；可打开或关闭设备，支持暂停与删除 |
-| 状态持久化 | 电平、别名、电平语义与定时任务落盘到 JSON；服务启动时恢复电平并执行已到期的一次性任务 |
+| 状态持久化 | 电平、别名、电平语义、传感器、定时任务与系统设置落盘到 JSON；服务启动时恢复电平并执行已到期的一次性任务 |
 | 引脚布局 | 独立「GPIO 布局」页面按物理位置展示排针，标注 GPIO、5V、3V3、GND 与 HAT 保留脚的功能；点击 GPIO 可定位到控制面板卡片 |
 | 单管理员 | 首次启动生成随机强密码，无默认密码；强制修改初始密码 |
 | 单点登录 | 可选接入 [home-gate](https://github.com/LinuxSuRen/home-gate)：授权码 + PKCE、JWKS/EdDSA 校验、单点登出；本地密码登录保留为兜底 |
@@ -60,6 +63,10 @@ pi-panel 是一个**单二进制**的树莓派管理面板。Go 后端直接操�
 
 **SoC 高温保护**：「系统设置」页可配置自动关机策略。默认启用；温度连续 3 次达到 85°C 时执行关机，降到 75°C 后解除触发状态。为避免瞬时尖峰和命令失败导致反复关机，还提供检测间隔（默认 10 秒）与失败重试间隔（默认 10 分钟）。`--backend mock` 下不会启动保护，也不会执行关机命令。
 
+**首页总览与资源监控**：登录后默认进入 dashboard，把设备温度、CPU、内存、磁盘、传感器读数和电子开关放在同一页。页面通过 `EventSource` 订阅 `/api/dashboard/stream`，服务端连接后立即推送一次快照，此后每 2 秒推送一次；断线会自动重连，浏览器不支持 EventSource 时回退到定时请求 `/api/dashboard`。CPU 用量由两次 `/proc/stat` 快照计算（包含 iowait）；内存优先使用 `MemAvailable`，否则回退到 `MemFree + Buffers + Cached`；磁盘使用根文件系统的 `statfs`。采样结果缓存 2 秒，避免刷新页面时反复读取。数据不可用时显示「不可用」，不会让整页加载失败。
+
+**读数传感器**：「传感器」页可添加、编辑、删除 DS18B20，并配置 GPIO 引脚与可选的 `28-xxxxxxxxxxxx` 设备地址。添加或编辑传感器时，面板会自动把 `dtoverlay=w1-gpio,gpiopin=<你的引脚>` 写入 `/boot/firmware/config.txt`（不存在时回退到 `/boot/config.txt`），写入前按时间戳备份原文件，并替换已有的 `w1-gpio` 行；**需要重启树莓派后才会生效**，页面会持续显示重启提示。服务启动时也会按已保存的传感器同步一次配置，因此早期添加的传感器在升级后同样会被配置。写入需要面板服务有 root 权限（或对该配置文件的写权限）；没有权限时传感器仍会保存，页面提示手动配置的方法。面板只从 `/sys/bus/w1/devices/28-*/w1_slave` 读取温度，校验 CRC 后把 `t=` 的毫摄氏度转换为一位小数；数据脚与 3.3V 之间仍需接一个 4.7kΩ 上拉电阻。留空地址时读取第一个发现的设备；接了多个传感器时建议填写地址。在 mock 后端下不会修改启动配置，也没有 sysfs 设备，页面会显示读数错误，但不影响其他功能。
+
 ![系统设置页面](docs/screenshots/settings.png)
 
 ![定时任务页面](docs/screenshots/tasks.png)
@@ -69,7 +76,7 @@ pi-panel 是一个**单二进制**的树莓派管理面板。Go 后端直接操�
 - **已验证**：Raspberry Pi 2 Model B Rev 1.1（BCM2836，armv7），Raspbian GNU/Linux 13，kernel 6.18，`/dev/gpiochip0`
 - 其他 40-pin 树莓派型号会根据修订版本自动识别；26-pin 老款板卡按实际引脚表展示，但未逐一实测
 - Linux 内核需要 GPIO 字符设备（`/dev/gpiochip0`）；Raspberry Pi OS 默认具备
-- 运行用户需要在 `gpio` 组中；Raspberry Pi OS 的 `pi` 用户默认已加入，无需 root
+- 运行用户需要在 `gpio` 组中；Raspberry Pi OS 的 `pi` 用户默认已加入。仅 GPIO 控制无需 root；若希望添加 DS18B20 时自动写入 1-Wire 启动配置，服务需要能写 `/boot/firmware/config.txt`（例如以 root 运行）
 - 发布包为 `linux/armv7`，适用于 32 位 Raspberry Pi OS；64 位系统请使用 `arm64` 包
 
 ### 高温保护的关机权限
@@ -85,6 +92,46 @@ sudo visudo -cf /etc/sudoers.d/pi-panel
 ```
 
 如果不需要自动关机，可在「系统设置」页关闭保护；关闭后只显示温度，不会执行关机命令。
+
+### 自动配置 DS18B20 的权限
+
+添加或编辑 DS18B20 时，面板会写入 `/boot/firmware/config.txt`。普通用户没有该文件的写权限，因此建议把服务改为 root 运行（同时也能直接使用 `/sbin/shutdown`，不再需要上面的 sudoers 规则）。以现有的 user 服务为例，迁移到系统服务：
+
+```bash
+# 保存 SSO 配置，避免迁移后丢失单点登录
+sudo install -d -m 0700 /etc/pi-panel
+sed -e '/^\[Service\]/d' -e 's/^Environment=//' \
+  /home/pi/.config/systemd/user/pi-panel.service.d/sso.conf \
+  | sudo tee /etc/pi-panel/sso.env >/dev/null
+sudo chmod 0600 /etc/pi-panel/sso.env
+sudo chown root:root /etc/pi-panel/sso.env
+
+sudo tee /etc/systemd/system/pi-panel.service >/dev/null <<'EOF'
+[Unit]
+Description=Raspberry Pi device management panel
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/home/pi
+EnvironmentFile=-/etc/pi-panel/sso.env
+ExecStart=/home/pi/pi-panel/pi-panel serve --listen 0.0.0.0:18090 --data-dir /home/pi/.local/share/pi-panel
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+XDG_RUNTIME_DIR=/run/user/1000 systemctl --user disable --now pi-panel.service || true
+sudo systemctl daemon-reload
+sudo systemctl enable --now pi-panel.service
+sudo systemctl status pi-panel.service --no-pager
+```
+
+迁移后仍需**重启一次树莓派**才能让 1-Wire overlay 生效；以后在页面里添加或修改 DS18B20 会自动写入配置并再次提示重启。若不想让面板以 root 运行，可保持普通用户服务，按页面提示手动添加 `dtoverlay=w1-gpio,gpiopin=<引脚>`。
 
 ## 安装
 
@@ -228,6 +275,8 @@ SSO 默认关闭；配置后登录页会出现「使用门户单点登录」，�
 - 顶栏「定时任务」进入独立页面：选择引脚、动作（打开/关闭设备）和重复方式（一次性/每天/每周），创建后可暂停、启用或删除。一次性任务使用浏览器本地时间填写，每天/每周任务使用面板所在时区的时间。
 - 服务重启时会自动恢复上次的物理电平，并执行在停机期间到期的一次性任务（包括临时开启的自动关闭）。若某引脚在启动时被其他程序占用，卡片会显示「未接管」，服务日志记录具体原因。
 - 状态栏按设备语义显示已开启数量、设备型号与 GPIO 后端。
+- 首页 dashboard 展示 SoC 温度、CPU/内存/磁盘用量、已启用的传感器读数和已命名/已操作的电子开关；关闭状态的开关同样显示，可直接打开。数据通过 SSE 每 2 秒自动更新，页面显示「实时连接」和最后更新时间，无需手动刷新。
+- 顶栏「传感器」进入管理页：添加 DS18B20 时选择型号、GPIO 引脚，并可填写系统发现的设备地址；可随时停用、编辑或删除。留空地址表示读取第一个发现的 DS18B20。
 
 **接线前请确认**：
 
@@ -246,7 +295,7 @@ pi-panel version
 | 参数 | 默认值 | 说明 |
 |---|---|---|
 | `--listen` | `:8090` | HTTP 监听地址 |
-| `--data-dir` | `./data` | 数据目录，保存管理员、别名、电平和定时任务 |
+| `--data-dir` | `./data` | 数据目录，保存管理员、GPIO 状态、传感器、定时任务与系统设置 |
 | `--backend` | `auto` | `auto`/`native` 使用 `/dev/gpiochip0`；`mock` 使用内存模拟 |
 | `--chip` | `gpiochip0` | GPIO 字符设备名称 |
 | `--debug` | `false` | 输出调试日志 |
@@ -279,6 +328,13 @@ SSO 参数也支持对应的 `PI_PANEL_SSO_ISSUER`、`PI_PANEL_SSO_CLIENT_ID`、
 | `GET` | `/api/settings` | 系统设置与保护状态：`thermal` 为可编辑配置，`status` 为运行时检测结果 |
 | `PUT` | `/api/settings/thermal` | 修改高温保护，参数 `enabled`、`shutdown_celsius`、`resume_celsius`、`sample_seconds`、`sustained_readings`、`cooldown_minutes`，可只提交部分字段 |
 | `GET` | `/api/system` | 主机名、后端、版本、`board`（型号、修订版本、处理器、内存、制造商、排针数量与完整 `pinout`）、`temperature`（`celsius`、`source`）和 `buses`（I2C / SPI / UART 状态） |
+| `GET` | `/api/dashboard` | 首页完整快照：`system`、`metrics`、`gpios`、`sensors` 与采样时间 `at` |
+| `GET` | `/api/dashboard/stream` | SSE 实时流（需要会话 Cookie）：`event: snapshot`，立即推送一次，此后每 2 秒一次 |
+| `GET` | `/api/metrics` | `cpu_percent`，以及 `memory`、`disk` 的 `total_bytes`、`used_bytes`、`percent`，用于首页资源监控 |
+| `GET` | `/api/sensors` | 支持的型号、系统已发现的 DS18B20 设备、已配置传感器的当前读数或错误，以及 `one_wire` 启动配置状态（`configured`、`pin`、`active`、`reboot_required`） |
+| `POST` | `/api/sensors` | 添加传感器，参数 `name`、`type`、`pin`、可选 `address` 与 `enabled`；响应中的 `one_wire` 说明是否写入配置及是否需要重启 |
+| `PUT` | `/api/sensors/{id}` | 部分修改传感器，可提交 `name`、`type`、`pin`、`address`、`enabled`；修改引脚时会同步 1-Wire 启动配置 |
+| `DELETE` | `/api/sensors/{id}` | 删除传感器 |
 | `GET` | `/api/gpios` | 全部引脚、别名、当前电平与 `inverted` 语义 |
 | `PUT` | `/api/gpios/{pin}` | 设置引脚配置，参数 `alias`（空字符串表示清除）和/或 `inverted`（布尔值） |
 | `PUT` | `/api/gpios/{pin}/level` | 设置物理电平，参数 `level` 为 `0` 或 `1`；同时取消该引脚的临时开启定时器 |
@@ -288,11 +344,11 @@ SSO 参数也支持对应的 `PI_PANEL_SSO_ISSUER`、`PI_PANEL_SSO_CLIENT_ID`、
 | `PUT` | `/api/tasks/{id}` | 暂停或启用任务，参数 `enabled` 为布尔值 |
 | `DELETE` | `/api/tasks/{id}` | 删除任务 |
 
-`pin` 使用 BCM 编号，例如 `/api/gpios/17/level`。`at` 使用 RFC3339，`time` 使用 `HH:MM`，`weekdays` 为 `0`（周日）到 `6`（周六）的数组。所有定时任务都按设备语义执行：反相引脚的 `on` 会写入物理低电平。
+`pin` 使用 BCM 编号，例如 `/api/gpios/17/level`。`at` 使用 RFC3339，`time` 使用 `HH:MM`，`weekdays` 为 `0`（周日）到 `6`（周六）的数组。所有定时任务都按设备语义执行：反相引脚的 `on` 会写入物理低电平。传感器配置错误码为 `sensor_invalid`、`sensor_conflict` 和 `sensor_missing`。
 
 ## 数据与安全
 
-- `panel.json`：管理员密码哈希（bcrypt）、引脚别名、电平与 `inverted` 语义、定时任务、系统设置与高温保护触发记录；文件权限 `0600`，数据目录 `0700`。
+- `panel.json`：管理员密码哈希（bcrypt）、引脚别名、电平与 `inverted` 语义、传感器配置、定时任务、系统设置与高温保护触发记录；文件权限 `0600`，数据目录 `0700`。
 - `initial-admin-password`：仅在首次启动或重置密码时生成；修改密码成功后自动删除。
 - 初始密码使用 `crypto/rand` 生成，20 个字符，排除易混淆字符；不存在任何默认密码。
 - 会话 Cookie 为 `HttpOnly` + `SameSite=Lax`，有效期 7 天；会话保存在内存中，服务重启后需要重新登录。SSO 会话会记录认证来源，因此不会被强制修改本地初始密码。
@@ -335,8 +391,9 @@ npm run screenshots
 cmd/               命令行入口（serve、version、reset-password）
 internal/board     修订版本解析、物理排针表与可用 GPIO 映射
 internal/gpio      原生 GPIO 字符设备与 mock 后端
-internal/system    板卡温度、总线状态与主机信息只读检测
-internal/store     JSON 状态持久化
+internal/system    板卡温度、总线状态、CPU/内存/磁盘用量与主机信息只读检测
+internal/sensor    DS18B20 1-Wire 设备发现、校验与读数
+internal/store     JSON 状态持久化（GPIO、传感器、任务、设置）
 internal/task      定时任务模型、校验与下次执行时间
 internal/scheduler 后台任务调度与 GPIO 执行
 internal/auth      密码、初始密码文件、会话
@@ -349,7 +406,7 @@ deploy/            systemd unit
 
 ## 本阶段不做
 
-输入读取与中断、PWM、多用户与权限模型、内置 TLS、摄像头等具体外设集成。这些留给后续阶段。
+输入读取与中断、PWM、多用户与权限模型、内置 TLS、摄像头，以及 DS18B20 之外的传感器型号（如 DHT11、I2C 传感器）。这些留给后续阶段。
 
 ## License
 

@@ -14,6 +14,7 @@ import (
 	"github.com/LinuxSuRen/pi-panel/internal/auth"
 	"github.com/LinuxSuRen/pi-panel/internal/board"
 	"github.com/LinuxSuRen/pi-panel/internal/gpio"
+	"github.com/LinuxSuRen/pi-panel/internal/sensor"
 	"github.com/LinuxSuRen/pi-panel/internal/store"
 	"github.com/LinuxSuRen/pi-panel/internal/system"
 )
@@ -32,6 +33,10 @@ type testEnv struct {
 }
 
 func newTestEnv(t *testing.T) *testEnv {
+	return newTestEnvWithOneWire(t, noopOneWire{})
+}
+
+func newTestEnvWithOneWire(t *testing.T, oneWire OneWireManager) *testEnv {
 	t.Helper()
 	dir := t.TempDir()
 	st, err := store.Open(dir)
@@ -73,6 +78,15 @@ func newTestEnv(t *testing.T) *testEnv {
 				UART: system.BusStatus{Enabled: true, Devices: []string{"serial0 → ttyAMA0"}},
 			}
 		},
+		Metrics: func() system.Metrics {
+			return system.Metrics{
+				CPUPercent: 12.5,
+				Memory:     system.Usage{TotalBytes: 1024, UsedBytes: 512, Percent: 50},
+				Disk:       system.Usage{TotalBytes: 2048, UsedBytes: 1024, Percent: 50},
+			}
+		},
+		Sensors:   &fakeSensorReader{devices: []sensor.Device{{Address: "28-0316a4b1c2d3", Celsius: 23.5}}},
+		OneWire:   oneWire,
 		StartedAt: time.Now(),
 	})
 	if err != nil {

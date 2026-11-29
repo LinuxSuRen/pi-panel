@@ -22,8 +22,8 @@ func Execute(info BuildInfo) error {
 func newRootCmd(info BuildInfo) *cobra.Command {
 	root := &cobra.Command{
 		Use:           "pi-panel",
-		Short:         "树莓派 GPIO 管理面板",
-		Long:          "pi-panel 是一个自托管的树莓派管理面板。当前阶段支持设置 GPIO 高低电平，并为每个引脚设置易读的别名。",
+		Short:         "树莓派设备管理面板",
+		Long:          "pi-panel 是一个自托管的树莓派设备管理面板。当前支持 GPIO 输出控制、DS18B20 读数传感器、CPU/内存/磁盘监控、定时任务、高温保护与可选的 SSO 登录。",
 		Version:       fmt.Sprintf("%s (%s, %s)", info.Version, info.Commit, info.Date),
 		SilenceUsage:  true,
 		SilenceErrors: true,

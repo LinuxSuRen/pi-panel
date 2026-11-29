@@ -15,6 +15,9 @@ const ERROR_MESSAGES = {
   task_invalid: '定时任务参数不正确，请检查时间和重复方式',
   duration_invalid: '临时开启时长需要在 1 到 1440 分钟之间',
   settings_invalid: '系统设置参数不正确，请检查输入范围',
+  sensor_invalid: '传感器配置不正确，请检查名称、型号和 GPIO 引脚',
+  sensor_missing: '传感器不存在或已被删除',
+  sensor_conflict: '传感器名称已被使用',
   not_found: '请求的资源不存在',
   forbidden_origin: '请求来源校验失败，请刷新页面后重试',
   internal: '服务内部错误，请稍后重试',
@@ -88,6 +91,10 @@ export function getSystem() {
   return request('/api/system')
 }
 
+export function getDashboard() {
+  return request('/api/dashboard')
+}
+
 export function getSSO() {
   return request('/api/sso')
 }
@@ -102,6 +109,29 @@ export async function updateThermalProtection(config) {
     body: config
   })
   return payload ? payload.thermal : null
+}
+
+export function getMetrics() {
+  return request('/api/metrics')
+}
+
+export function getSensors() {
+  return request('/api/sensors')
+}
+
+export function createSensor(value) {
+  return request('/api/sensors', { method: 'POST', body: value })
+}
+
+export function updateSensor(id, value) {
+  return request(`/api/sensors/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    body: value
+  })
+}
+
+export function deleteSensor(id) {
+  return request(`/api/sensors/${encodeURIComponent(id)}`, { method: 'DELETE' })
 }
 
 export function getGPIOs() {

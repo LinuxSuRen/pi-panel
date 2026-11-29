@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"html"
 	"io"
 	"io/fs"
@@ -21,12 +22,14 @@ import (
 	"github.com/LinuxSuRen/pi-panel/internal/auth"
 	"github.com/LinuxSuRen/pi-panel/internal/board"
 	"github.com/LinuxSuRen/pi-panel/internal/gpio"
+	"github.com/LinuxSuRen/pi-panel/internal/sensor"
 	"github.com/LinuxSuRen/pi-panel/internal/settings"
 	"github.com/LinuxSuRen/pi-panel/internal/sso"
 	"github.com/LinuxSuRen/pi-panel/internal/store"
 	"github.com/LinuxSuRen/pi-panel/internal/system"
 	"github.com/LinuxSuRen/pi-panel/internal/task"
 	"github.com/LinuxSuRen/pi-panel/internal/thermal"
+	"github.com/LinuxSuRen/pi-panel/internal/w1"
 )
 
 const (
@@ -35,6 +38,8 @@ const (
 	ssoSkipMaxAge = 5 * 60
 	// SessionTTL is how long a browser login stays valid.
 	SessionTTL = 7 * 24 * time.Hour
+	// DashboardStreamInterval controls how often live dashboard data is pushed.
+	DashboardStreamInterval = 2 * time.Second
 )
 
 // Config wires the server to its dependencies.
@@ -53,9 +58,30 @@ type Config struct {
 	Board         board.Info
 	Temperature   func() *system.Temperature
 	Buses         func() system.Buses
+	Metrics       func() system.Metrics
 	ThermalStatus func() thermal.Status
+	Sensors       SensorReader
+	OneWire       OneWireManager
 	StartedAt     time.Time
 }
+
+// SensorReader supplies live readings for configured sensors.
+type SensorReader interface {
+	Read(sensor.Config) (*sensor.Reading, error)
+	Discover() []sensor.Device
+}
+
+// OneWireManager keeps the DS18B20 boot overlay in sync with sensor edits.
+type OneWireManager interface {
+	Enable(pin int) w1.Info
+	Status() w1.Info
+}
+
+// noopOneWire is used by mock/testing environments that must not touch /boot.
+type noopOneWire struct{}
+
+func (noopOneWire) Enable(int) w1.Info { return w1.Info{} }
+func (noopOneWire) Status() w1.Info    { return w1.Info{} }
 
 // Server serves the panel API and UI.
 type Server struct {
@@ -85,6 +111,15 @@ func New(cfg Config) (*Server, error) {
 	if cfg.Buses == nil {
 		cfg.Buses = system.DetectBuses
 	}
+	if cfg.Metrics == nil {
+		cfg.Metrics = system.ReadMetrics
+	}
+	if cfg.Sensors == nil {
+		cfg.Sensors = sensor.NewReader("")
+	}
+	if cfg.OneWire == nil {
+		cfg.OneWire = noopOneWire{}
+	}
 	s := &Server{
 		cfg:     cfg,
 		mux:     http.NewServeMux(),
@@ -112,6 +147,13 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/settings", s.requireAuth(s.handleGetSettings))
 	s.mux.HandleFunc("PUT /api/settings/thermal", s.requireAuth(s.handleUpdateThermal))
 	s.mux.HandleFunc("GET /api/system", s.requireAuth(s.handleSystem))
+	s.mux.HandleFunc("GET /api/dashboard", s.requireAuth(s.handleDashboard))
+	s.mux.HandleFunc("GET /api/dashboard/stream", s.requireAuth(s.handleDashboardStream))
+	s.mux.HandleFunc("GET /api/metrics", s.requireAuth(s.handleMetrics))
+	s.mux.HandleFunc("GET /api/sensors", s.requireAuth(s.handleListSensors))
+	s.mux.HandleFunc("POST /api/sensors", s.requireAuth(s.handleCreateSensor))
+	s.mux.HandleFunc("PUT /api/sensors/{id}", s.requireAuth(s.handleUpdateSensor))
+	s.mux.HandleFunc("DELETE /api/sensors/{id}", s.requireAuth(s.handleDeleteSensor))
 	s.mux.HandleFunc("GET /api/gpios", s.requireAuth(s.handleListGPIO))
 	s.mux.HandleFunc("PUT /api/gpios/{pin}", s.requireAuth(s.handleSetPinConfig))
 	s.mux.HandleFunc("PUT /api/gpios/{pin}/level", s.requireAuth(s.handleSetLevel))
@@ -387,12 +429,12 @@ func (s *Server) settingsData() map[string]any {
 	}
 }
 
-func (s *Server) handleSystem(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) systemData() map[string]any {
 	model := s.cfg.Board.Model
 	if model == "" {
 		model = s.cfg.Model
 	}
-	writeData(w, http.StatusOK, map[string]any{
+	return map[string]any{
 		"hostname":    s.cfg.Hostname,
 		"model":       model,
 		"backend":     s.cfg.GPIO.Name(),
@@ -404,16 +446,221 @@ func (s *Server) handleSystem(w http.ResponseWriter, _ *http.Request) {
 		"board":       s.cfg.Board,
 		"temperature": s.cfg.Temperature(),
 		"buses":       s.cfg.Buses(),
-	})
+	}
 }
 
-func (s *Server) handleListGPIO(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) handleSystem(w http.ResponseWriter, _ *http.Request) {
+	writeData(w, http.StatusOK, s.systemData())
+}
+
+// dashboardSnapshot is one consistent set of live data for the overview page.
+type dashboardSnapshot struct {
+	System  map[string]any `json:"system"`
+	Metrics system.Metrics `json:"metrics"`
+	GPIOs   []gpioView     `json:"gpios"`
+	Sensors map[string]any `json:"sensors"`
+	At      time.Time      `json:"at"`
+}
+
+func (s *Server) dashboardSnapshot() dashboardSnapshot {
+	return dashboardSnapshot{
+		System:  s.systemData(),
+		Metrics: s.cfg.Metrics(),
+		GPIOs:   s.gpioViews(),
+		Sensors: s.sensorData(),
+		At:      time.Now().UTC(),
+	}
+}
+
+func (s *Server) handleDashboard(w http.ResponseWriter, _ *http.Request) {
+	writeData(w, http.StatusOK, s.dashboardSnapshot())
+}
+
+// handleDashboardStream pushes a snapshot immediately and then on an interval.
+// EventSource keeps the session cookie, so the same auth wrapper applies.
+func (s *Server) handleDashboardStream(w http.ResponseWriter, r *http.Request) {
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		writeError(w, http.StatusInternalServerError, "internal")
+		return
+	}
+	// The global server WriteTimeout would otherwise close a long-lived stream.
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
+	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("X-Accel-Buffering", "no")
+	w.WriteHeader(http.StatusOK)
+	flusher.Flush()
+
+	ticker := time.NewTicker(DashboardStreamInterval)
+	defer ticker.Stop()
+	for {
+		payload, err := json.Marshal(map[string]any{"data": s.dashboardSnapshot()})
+		if err != nil {
+			slog.Error("encode dashboard snapshot", "error", err)
+			return
+		}
+		if _, err := fmt.Fprintf(w, "event: snapshot\ndata: %s\n\n", payload); err != nil {
+			return
+		}
+		flusher.Flush()
+
+		select {
+		case <-r.Context().Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+func (s *Server) handleMetrics(w http.ResponseWriter, _ *http.Request) {
+	writeData(w, http.StatusOK, s.cfg.Metrics())
+}
+
+type sensorView struct {
+	ID      string          `json:"id"`
+	Name    string          `json:"name"`
+	Type    string          `json:"type"`
+	Pin     int             `json:"pin"`
+	Address string          `json:"address,omitempty"`
+	Enabled bool            `json:"enabled"`
+	Reading *sensor.Reading `json:"reading,omitempty"`
+	Error   string          `json:"error,omitempty"`
+	// OneWire is only set by add/edit responses so the UI can prompt a reboot.
+	OneWire *w1.Info `json:"one_wire,omitempty"`
+}
+
+func (s *Server) sensorView(value sensor.Config) sensorView {
+	view := sensorView{
+		ID:      value.ID,
+		Name:    value.Name,
+		Type:    value.Type,
+		Pin:     value.Pin,
+		Address: value.Address,
+		Enabled: value.Enabled,
+	}
+	if !value.Enabled {
+		return view
+	}
+	reading, err := s.cfg.Sensors.Read(value)
+	if err != nil {
+		view.Error = err.Error()
+		return view
+	}
+	view.Reading = reading
+	return view
+}
+
+func (s *Server) sensorData() map[string]any {
+	values := s.cfg.Store.Sensors()
+	views := make([]sensorView, 0, len(values))
+	for _, value := range values {
+		views = append(views, s.sensorView(value))
+	}
+	return map[string]any{
+		"types":      sensor.SupportedTypes(),
+		"sensors":    views,
+		"discovered": s.cfg.Sensors.Discover(),
+		"one_wire":   s.cfg.OneWire.Status(),
+	}
+}
+
+func (s *Server) handleListSensors(w http.ResponseWriter, _ *http.Request) {
+	writeData(w, http.StatusOK, s.sensorData())
+}
+
+func (s *Server) handleCreateSensor(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Name    string `json:"name"`
+		Type    string `json:"type"`
+		Pin     int    `json:"pin"`
+		Address string `json:"address"`
+		Enabled *bool  `json:"enabled"`
+	}
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	if req.Type == "" {
+		req.Type = sensor.TypeDS18B20
+	}
+	enabled := true
+	if req.Enabled != nil {
+		enabled = *req.Enabled
+	}
+	stored, err := s.cfg.Store.AddSensor(sensor.Config{
+		Name:    req.Name,
+		Type:    req.Type,
+		Pin:     req.Pin,
+		Address: req.Address,
+		Enabled: enabled,
+	})
+	if err != nil {
+		writeSensorError(w, err)
+		return
+	}
+	view := s.sensorView(stored)
+	s.applyOneWire(&view, stored)
+	writeData(w, http.StatusOK, view)
+}
+
+// applyOneWire configures the boot overlay for an enabled DS18B20. A failure
+// is reported in the response instead of rejecting the saved sensor.
+func (s *Server) applyOneWire(view *sensorView, value sensor.Config) {
+	if !value.Enabled || value.Type != sensor.TypeDS18B20 {
+		return
+	}
+	info := s.cfg.OneWire.Enable(value.Pin)
+	view.OneWire = &info
+}
+
+func (s *Server) handleUpdateSensor(w http.ResponseWriter, r *http.Request) {
+	var update sensor.Update
+	if !decodeJSON(w, r, &update) {
+		return
+	}
+	stored, err := s.cfg.Store.UpdateSensor(strings.TrimSpace(r.PathValue("id")), update)
+	if err != nil {
+		writeSensorError(w, err)
+		return
+	}
+	view := s.sensorView(stored)
+	s.applyOneWire(&view, stored)
+	writeData(w, http.StatusOK, view)
+}
+
+func (s *Server) handleDeleteSensor(w http.ResponseWriter, r *http.Request) {
+	if err := s.cfg.Store.DeleteSensor(strings.TrimSpace(r.PathValue("id"))); err != nil {
+		writeSensorError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func writeSensorError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, sensor.ErrInvalid), errors.Is(err, store.ErrSensorInvalid):
+		writeError(w, http.StatusBadRequest, "sensor_invalid")
+	case errors.Is(err, store.ErrSensorConflict):
+		writeError(w, http.StatusConflict, "sensor_conflict")
+	case errors.Is(err, store.ErrSensorMissing):
+		writeError(w, http.StatusNotFound, "sensor_missing")
+	default:
+		slog.Error("save sensor", "error", err)
+		writeError(w, http.StatusInternalServerError, "internal")
+	}
+}
+
+func (s *Server) gpioViews() []gpioView {
 	pins := board.Pins()
 	views := make([]gpioView, 0, len(pins))
 	for _, pin := range pins {
 		views = append(views, s.gpioView(pin))
 	}
-	writeData(w, http.StatusOK, views)
+	return views
+}
+
+func (s *Server) handleListGPIO(w http.ResponseWriter, _ *http.Request) {
+	writeData(w, http.StatusOK, s.gpioViews())
 }
 
 func (s *Server) handleSetPinConfig(w http.ResponseWriter, r *http.Request) {
