@@ -465,7 +465,6 @@ function handlePinSaved(updated) {
         :last-update="lastSnapshotAt"
         @toggle="togglePin"
         @navigate="view = $event"
-        @refresh="loadPanel"
       />
 
       <SensorView

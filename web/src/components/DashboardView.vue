@@ -9,7 +9,7 @@ const props = defineProps({
   live: { type: Boolean, default: false },
   lastUpdate: { type: String, default: '' }
 })
-const emit = defineEmits(['toggle', 'navigate', 'refresh'])
+const emit = defineEmits(['toggle', 'navigate'])
 
 const temperature = computed(() => props.system && props.system.temperature)
 const modelLabel = computed(() =>
@@ -79,7 +79,6 @@ function gpioLabel(gpio) {
           <span v-if="updateLabel">· {{ updateLabel }} 更新</span>
         </p>
       </div>
-      <button class="btn btn--ghost" type="button" @click="emit('refresh')">刷新</button>
     </section>
 
     <section class="statusbar" aria-label="面板概况">
