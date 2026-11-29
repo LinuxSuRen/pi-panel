@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/LinuxSuRen/pi-panel/internal/settings"
 	"github.com/LinuxSuRen/pi-panel/internal/task"
 )
 
@@ -190,6 +191,77 @@ func TestSetPinConfigKeepsUnspecifiedFields(t *testing.T) {
 	state, _ = s.Pin(18)
 	if state.Alias != "机箱风扇" || state.Inverted {
 		t.Fatalf("alias changed while updating inversion: %+v", state)
+	}
+}
+
+func TestSystemSettingsDefaultAndUpdatePersist(t *testing.T) {
+	dir := t.TempDir()
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := s.Settings().Thermal; got.ShutdownCelsius != settings.DefaultShutdownCelsius || !got.Enabled {
+		t.Fatalf("default thermal settings = %+v", got)
+	}
+
+	enabled := true
+	shutdown := 90.0
+	resume := 78.0
+	sample := 5
+	sustained := 2
+	cooldown := 3
+	updated, err := s.UpdateThermalProtection(settings.ThermalUpdate{
+		Enabled:           &enabled,
+		ShutdownCelsius:   &shutdown,
+		ResumeCelsius:     &resume,
+		SampleSeconds:     &sample,
+		SustainedReadings: &sustained,
+		CooldownMinutes:   &cooldown,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.ShutdownCelsius != 90 || updated.SampleSeconds != 5 {
+		t.Fatalf("updated thermal settings = %+v", updated)
+	}
+	invalid := 200.0
+	if _, err := s.UpdateThermalProtection(settings.ThermalUpdate{ShutdownCelsius: &invalid}); !errors.Is(err, settings.ErrInvalid) {
+		t.Fatalf("invalid update = %v, want ErrInvalid", err)
+	}
+
+	triggeredAt := time.Date(2026, 11, 29, 11, 0, 0, 0, time.UTC)
+	if err := s.MarkThermalTriggered(triggeredAt, 91.2, errors.New("shutdown failed")); err != nil {
+		t.Fatal(err)
+	}
+
+	reloaded, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	value := reloaded.Settings().Thermal
+	if value.ShutdownCelsius != 90 || value.ResumeCelsius != 78 || value.SampleSeconds != 5 ||
+		value.SustainedReadings != 2 || value.CooldownMinutes != 3 {
+		t.Fatalf("thermal settings not reloaded: %+v", value)
+	}
+	if value.LastTriggeredAt == nil || !value.LastTriggeredAt.Equal(triggeredAt) ||
+		value.LastTriggeredCelsius != 91.2 || value.LastError != "shutdown failed" {
+		t.Fatalf("trigger state not reloaded: %+v", value)
+	}
+}
+
+func TestOldSettingsDocumentGetsDefaults(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, fileName)
+	raw := `{"version":1,"pins":{}}`
+	if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := s.Settings().Thermal; got.ShutdownCelsius != settings.DefaultShutdownCelsius {
+		t.Fatalf("old document defaults = %+v", got)
 	}
 }
 

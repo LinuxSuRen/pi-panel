@@ -14,6 +14,7 @@ const ERROR_MESSAGES = {
   gpio_unavailable: 'GPIO 操作失败，请检查服务端权限或引脚是否被占用',
   task_invalid: '定时任务参数不正确，请检查时间和重复方式',
   duration_invalid: '临时开启时长需要在 1 到 1440 分钟之间',
+  settings_invalid: '系统设置参数不正确，请检查输入范围',
   not_found: '请求的资源不存在',
   forbidden_origin: '请求来源校验失败，请刷新页面后重试',
   internal: '服务内部错误，请稍后重试',
@@ -89,6 +90,18 @@ export function getSystem() {
 
 export function getSSO() {
   return request('/api/sso')
+}
+
+export function getSettings() {
+  return request('/api/settings')
+}
+
+export async function updateThermalProtection(config) {
+  const payload = await request('/api/settings/thermal', {
+    method: 'PUT',
+    body: config
+  })
+  return payload ? payload.thermal : null
 }
 
 export function getGPIOs() {

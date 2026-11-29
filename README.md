@@ -33,6 +33,7 @@ pi-panel 是一个**单二进制**的树莓派管理面板。Go 后端直接操�
 |---|---|
 | 硬件识别 | 从设备树与 `/proc/cpuinfo` 解析型号、修订版本、处理器、内存和制造商，自动适配 26-pin / 40-pin 排针 |
 | 设备温度 | 读取 Linux thermal sysfs 的 SoC 温度，在顶栏、状态栏和引脚布局页展示；无传感器时自动隐藏 |
+| 高温保护 | 系统设置中启用 SoC 高温自动关机：默认 85°C 触发、75°C 解除、10 秒检测、连续 3 次确认；阈值均可修改 |
 | 总线状态 | 只读识别 I2C / SPI / UART 的设备节点、启动配置与提示信息，在「GPIO 布局」页展示；不修改系统配置 |
 | GPIO 输出 | 支持 40-pin 排针上的 BCM GPIO 2–27，共 26 个引脚；老款 26-pin 板自动按实际引脚表展示；设置高电平或低电平 |
 | 引脚别名 | 每个引脚可设置最多 32 个字符的别名，例如「摄像头开关」「机箱风扇」；别名唯一 |
@@ -57,6 +58,10 @@ pi-panel 是一个**单二进制**的树莓派管理面板。Go 后端直接操�
 
 **总线状态**：「GPIO 布局」页展示 I2C / SPI / UART 的启用状态。只有存在 `/dev/i2c-*`、`/dev/spidev*`、`/dev/ttyAMA*`、`/dev/ttyS*` 等设备节点时才标记为「已启用」；配置已打开但设备节点缺失时标记为「待重启」。同时展示启动配置中的相关行，以及串口控制台占用、SPI overlay 限制等提示。该检测完全只读，不修改 `/boot` 配置。
 
+**SoC 高温保护**：「系统设置」页可配置自动关机策略。默认启用；温度连续 3 次达到 85°C 时执行关机，降到 75°C 后解除触发状态。为避免瞬时尖峰和命令失败导致反复关机，还提供检测间隔（默认 10 秒）与失败重试间隔（默认 10 分钟）。`--backend mock` 下不会启动保护，也不会执行关机命令。
+
+![系统设置页面](docs/screenshots/settings.png)
+
 ![定时任务页面](docs/screenshots/tasks.png)
 
 ## 硬件与系统要求
@@ -66,6 +71,20 @@ pi-panel 是一个**单二进制**的树莓派管理面板。Go 后端直接操�
 - Linux 内核需要 GPIO 字符设备（`/dev/gpiochip0`）；Raspberry Pi OS 默认具备
 - 运行用户需要在 `gpio` 组中；Raspberry Pi OS 的 `pi` 用户默认已加入，无需 root
 - 发布包为 `linux/armv7`，适用于 32 位 Raspberry Pi OS；64 位系统请使用 `arm64` 包
+
+### 高温保护的关机权限
+
+保护功能默认启用。以 root 运行时直接调用 `/sbin/shutdown -h now`；以普通用户（例如 systemd user 服务中的 `pi`）运行时，需要允许该用户免密执行这一条命令：
+
+```bash
+sudo tee /etc/sudoers.d/pi-panel >/dev/null <<'EOF'
+pi ALL=(root) NOPASSWD: /sbin/shutdown -h now *
+EOF
+sudo chmod 0440 /etc/sudoers.d/pi-panel
+sudo visudo -cf /etc/sudoers.d/pi-panel
+```
+
+如果不需要自动关机，可在「系统设置」页关闭保护；关闭后只显示温度，不会执行关机命令。
 
 ## 安装
 
@@ -257,6 +276,8 @@ SSO 参数也支持对应的 `PI_PANEL_SSO_ISSUER`、`PI_PANEL_SSO_CLIENT_ID`、
 | `POST` | `/api/logout` | 退出登录 |
 | `GET` | `/api/me` | 当前用户与是否必须改密 |
 | `PUT` | `/api/password` | 修改密码，参数 `current_password`、`new_password` |
+| `GET` | `/api/settings` | 系统设置与保护状态：`thermal` 为可编辑配置，`status` 为运行时检测结果 |
+| `PUT` | `/api/settings/thermal` | 修改高温保护，参数 `enabled`、`shutdown_celsius`、`resume_celsius`、`sample_seconds`、`sustained_readings`、`cooldown_minutes`，可只提交部分字段 |
 | `GET` | `/api/system` | 主机名、后端、版本、`board`（型号、修订版本、处理器、内存、制造商、排针数量与完整 `pinout`）、`temperature`（`celsius`、`source`）和 `buses`（I2C / SPI / UART 状态） |
 | `GET` | `/api/gpios` | 全部引脚、别名、当前电平与 `inverted` 语义 |
 | `PUT` | `/api/gpios/{pin}` | 设置引脚配置，参数 `alias`（空字符串表示清除）和/或 `inverted`（布尔值） |
@@ -271,7 +292,7 @@ SSO 参数也支持对应的 `PI_PANEL_SSO_ISSUER`、`PI_PANEL_SSO_CLIENT_ID`、
 
 ## 数据与安全
 
-- `panel.json`：管理员密码哈希（bcrypt）、引脚别名、电平与 `inverted` 语义、定时任务；文件权限 `0600`，数据目录 `0700`。
+- `panel.json`：管理员密码哈希（bcrypt）、引脚别名、电平与 `inverted` 语义、定时任务、系统设置与高温保护触发记录；文件权限 `0600`，数据目录 `0700`。
 - `initial-admin-password`：仅在首次启动或重置密码时生成；修改密码成功后自动删除。
 - 初始密码使用 `crypto/rand` 生成，20 个字符，排除易混淆字符；不存在任何默认密码。
 - 会话 Cookie 为 `HttpOnly` + `SameSite=Lax`，有效期 7 天；会话保存在内存中，服务重启后需要重新登录。SSO 会话会记录认证来源，因此不会被强制修改本地初始密码。

@@ -177,6 +177,35 @@ test('board layout identifies pins and roles', async ({ page }) => {
   await expect(page.locator('article[data-gpio-pin="18"]')).toBeVisible()
 })
 
+test('system settings configure thermal protection', async ({ page }) => {
+  await page.goto('/')
+  await page.getByLabel('密码').fill('E2e-Passw0rd!')
+  await page.getByRole('button', { name: '登录' }).click()
+  await expect(page.getByText('个引脚已开启')).toBeVisible()
+
+  await page.getByRole('button', { name: '系统设置' }).click()
+  await expect(page.getByRole('heading', { name: 'SoC 高温保护' })).toBeVisible()
+  await expect(page.getByRole('switch', { name: '启用高温保护' })).toHaveAttribute('aria-checked', 'true')
+  await expect(page.getByLabel('关机温度（°C）')).toHaveValue('85')
+  await expect(page.getByLabel('解除温度（°C）')).toHaveValue('75')
+  await expect(page.getByLabel('检测间隔（秒）')).toHaveValue('10')
+
+  await page.getByLabel('关机温度（°C）').fill('88')
+  await page.getByLabel('解除温度（°C）').fill('76')
+  await page.getByRole('button', { name: '保存设置' }).click()
+  await expect(page.getByText('高温保护设置已保存')).toBeVisible()
+
+  await page.reload()
+  await expect(page.getByText('个引脚已开启')).toBeVisible()
+  await page.getByRole('button', { name: '系统设置' }).click()
+  await expect(page.getByLabel('关机温度（°C）')).toHaveValue('88')
+  await expect(page.getByLabel('解除温度（°C）')).toHaveValue('76')
+
+  await page.getByRole('button', { name: '填入默认值' }).click()
+  await page.getByRole('button', { name: '保存设置' }).click()
+  await expect(page.getByLabel('关机温度（°C）')).toHaveValue('85')
+})
+
 test('system temperature and bus status are displayed when available', async ({ page }) => {
   await page.route('**/api/system', async route => {
     const response = await route.fetch()

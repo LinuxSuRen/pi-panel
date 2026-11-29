@@ -15,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/LinuxSuRen/pi-panel/internal/board"
+	"github.com/LinuxSuRen/pi-panel/internal/settings"
 	"github.com/LinuxSuRen/pi-panel/internal/task"
 )
 
@@ -60,10 +61,11 @@ type PinState struct {
 
 // Data is the on-disk document.
 type Data struct {
-	Version int              `json:"version"`
-	Admin   *Admin           `json:"admin,omitempty"`
-	Pins    map[int]PinState `json:"pins"`
-	Tasks   []task.Task      `json:"tasks,omitempty"`
+	Version  int               `json:"version"`
+	Admin    *Admin            `json:"admin,omitempty"`
+	Pins     map[int]PinState  `json:"pins"`
+	Tasks    []task.Task       `json:"tasks,omitempty"`
+	Settings settings.Settings `json:"settings,omitempty"`
 }
 
 // Store guards the panel document and writes it atomically.
@@ -86,7 +88,11 @@ func Open(dir string) (*Store, error) {
 	raw, err := os.ReadFile(s.path)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
-		s.data = Data{Version: currentVersion, Pins: map[int]PinState{}}
+		s.data = Data{
+			Version:  currentVersion,
+			Pins:     map[int]PinState{},
+			Settings: settings.Default(),
+		}
 	case err != nil:
 		return nil, fmt.Errorf("读取 %s: %w", s.path, err)
 	default:
@@ -101,6 +107,9 @@ func Open(dir string) (*Store, error) {
 		}
 		if s.data.Pins == nil {
 			s.data.Pins = map[int]PinState{}
+		}
+		if s.data.Settings.Thermal.IsZero() {
+			s.data.Settings = settings.Default()
 		}
 		// The file contains a password hash; keep it private even if it was
 		// copied in with a wider mode.
@@ -143,6 +152,42 @@ func (s *Store) Admin() (Admin, bool) {
 		return Admin{}, false
 	}
 	return *s.data.Admin, true
+}
+
+// Settings returns a copy of the persistent system settings.
+func (s *Store) Settings() settings.Settings {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.data.Settings.Clone()
+}
+
+// UpdateThermalProtection validates and persists user-editable thermal fields.
+func (s *Store) UpdateThermalProtection(update settings.ThermalUpdate) (settings.ThermalProtection, error) {
+	var next settings.ThermalProtection
+	err := s.update(func(d *Data) error {
+		value, err := update.Apply(d.Settings.Thermal)
+		if err != nil {
+			return err
+		}
+		d.Settings.Thermal = value
+		next = value
+		return nil
+	})
+	return next, err
+}
+
+// MarkThermalTriggered records a protection action and its optional error.
+func (s *Store) MarkThermalTriggered(at time.Time, celsius float64, actionErr error) error {
+	return s.update(func(d *Data) error {
+		triggeredAt := at.UTC()
+		d.Settings.Thermal.LastTriggeredAt = &triggeredAt
+		d.Settings.Thermal.LastTriggeredCelsius = celsius
+		d.Settings.Thermal.LastError = ""
+		if actionErr != nil {
+			d.Settings.Thermal.LastError = actionErr.Error()
+		}
+		return nil
+	})
 }
 
 // BootstrapAdmin creates the administrator account. It fails if one exists.
@@ -405,6 +450,7 @@ func (d Data) clone() Data {
 		admin := *d.Admin
 		out.Admin = &admin
 	}
+	out.Settings = d.Settings.Clone()
 	out.Pins = make(map[int]PinState, len(d.Pins))
 	for pin, state := range d.Pins {
 		out.Pins[pin] = state

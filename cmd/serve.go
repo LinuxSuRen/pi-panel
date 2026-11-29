@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"os/signal"
 	"strings"
 	"syscall"
@@ -21,6 +22,7 @@ import (
 	"github.com/LinuxSuRen/pi-panel/internal/sso"
 	"github.com/LinuxSuRen/pi-panel/internal/store"
 	"github.com/LinuxSuRen/pi-panel/internal/system"
+	"github.com/LinuxSuRen/pi-panel/internal/thermal"
 	"github.com/LinuxSuRen/pi-panel/web"
 	"github.com/spf13/cobra"
 )
@@ -110,25 +112,43 @@ func runServe(ctx context.Context, info BuildInfo, opts *serveOptions) error {
 	tasks := scheduler.Start(runCtx, st, controller)
 	defer tasks.Stop()
 
+	// The mock backend is used for development and CI; never power off a
+	// developer machine or test runner from that mode.
+	var thermalMonitor *thermal.Monitor
+	if opts.backend == "mock" {
+		slog.Info("mock 后端不启动高温关机保护")
+	} else {
+		thermalMonitor, err = thermal.Start(runCtx, thermal.Config{
+			Store:           st,
+			ReadTemperature: system.ReadTemperature,
+			Shutdown:        shutdownSystem,
+		})
+		if err != nil {
+			return err
+		}
+		defer thermalMonitor.Stop()
+	}
+
 	ssoClient, err := configureSSO(runCtx, opts.sso)
 	if err != nil {
 		return err
 	}
 
 	srv, err := server.New(server.Config{
-		Store:        st,
-		GPIO:         controller,
-		Sessions:     auth.NewSessions(server.SessionTTL),
-		SSO:          ssoClient,
-		WebFS:        web.Dist(),
-		PasswordFile: auth.InitialPasswordPath(opts.dataDir),
-		Version:      info.Version,
-		Commit:       info.Commit,
-		Date:         info.Date,
-		Hostname:     system.Hostname(),
-		Model:        system.Model(),
-		Board:        board.Detect(),
-		StartedAt:    time.Now(),
+		Store:         st,
+		GPIO:          controller,
+		Sessions:      auth.NewSessions(server.SessionTTL),
+		SSO:           ssoClient,
+		WebFS:         web.Dist(),
+		PasswordFile:  auth.InitialPasswordPath(opts.dataDir),
+		Version:       info.Version,
+		Commit:        info.Commit,
+		Date:          info.Date,
+		Hostname:      system.Hostname(),
+		Model:         system.Model(),
+		Board:         board.Detect(),
+		ThermalStatus: thermalMonitorStatus(thermalMonitor),
+		StartedAt:     time.Now(),
 	})
 	if err != nil {
 		return err
@@ -175,6 +195,30 @@ func runServe(ctx context.Context, info BuildInfo, opts *serveOptions) error {
 	if err := httpServer.Shutdown(shutdownCtx); err != nil {
 		slog.Warn("优雅停止超时", "error", err)
 		_ = httpServer.Close()
+	}
+	return nil
+}
+
+func thermalMonitorStatus(monitor *thermal.Monitor) func() thermal.Status {
+	if monitor == nil {
+		return nil
+	}
+	return monitor.Status
+}
+
+func shutdownSystem(ctx context.Context, celsius float64) error {
+	message := fmt.Sprintf("pi-panel: SoC %.1f°C，触发高温自动关机保护", celsius)
+	args := []string{"/sbin/shutdown", "-h", "now", message}
+	if os.Geteuid() != 0 {
+		args = append([]string{"sudo", "-n"}, args...)
+	}
+	output, err := exec.CommandContext(ctx, args[0], args[1:]...).CombinedOutput()
+	if err != nil {
+		detail := strings.TrimSpace(string(output))
+		if detail == "" {
+			return err
+		}
+		return fmt.Errorf("%w: %s", err, detail)
 	}
 	return nil
 }
