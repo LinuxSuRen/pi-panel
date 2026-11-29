@@ -17,26 +17,31 @@
 
 pi-panel 是一个**单二进制**的树莓派管理面板。Go 后端直接操作 Linux GPIO 字符设备，Vue 3 前端内嵌在同一个可执行文件里；启动后打开浏览器，就能把 GPIO 17 这样的编号变成「摄像头开关」，并用一个开关控制高低电平。
 
-第一阶段聚焦：**GPIO 输出控制、别名与电平语义**。已在真实的 **Raspberry Pi 2 Model B Rev 1.1**（Raspbian 13 / Linux 6.18 armv7）上完成高低电平、别名持久化、重启恢复的实测。
+当前阶段聚焦：**GPIO 输出控制、硬件识别、总线状态、别名、电平语义与自动化**。已在真实的 **Raspberry Pi 2 Model B Rev 1.1**（Raspbian 13 / Linux 6.18 armv7）上完成高低电平、别名持久化、重启恢复的实测。
 
 ![GPIO 管理面板](docs/screenshots/dashboard.png)
+
+![树莓派引脚布局](docs/screenshots/board.png)
 
 <p align="center">
   <img src="docs/screenshots/mobile.png" width="320" alt="移动端 GPIO 面板" />
 </p>
 
-## 第一阶段能力
+## 当前能力
 
 | 能力 | 说明 |
 |---|---|
-| GPIO 输出 | 支持树莓派 40-pin 排针上的 BCM GPIO 2–27，共 26 个引脚；设置高电平或低电平 |
+| 硬件识别 | 从设备树与 `/proc/cpuinfo` 解析型号、修订版本、处理器、内存和制造商，自动适配 26-pin / 40-pin 排针 |
+| 设备温度 | 读取 Linux thermal sysfs 的 SoC 温度，在顶栏、状态栏和引脚布局页展示；无传感器时自动隐藏 |
+| 总线状态 | 只读识别 I2C / SPI / UART 的设备节点、启动配置与提示信息，在「GPIO 布局」页展示；不修改系统配置 |
+| GPIO 输出 | 支持 40-pin 排针上的 BCM GPIO 2–27，共 26 个引脚；老款 26-pin 板自动按实际引脚表展示；设置高电平或低电平 |
 | 引脚别名 | 每个引脚可设置最多 32 个字符的别名，例如「摄像头开关」「机箱风扇」；别名唯一 |
 | 电平语义 | 每个引脚可选「高电平开启」或「低电平开启（反相）」，适配低电平触发的继电器；开关与计数按设备开/关显示 |
 | 分组视图 | 「已命名」与「全部引脚」两个标签页；默认展示「已命名」，选择会保存在浏览器本地 |
 | 临时开启 | 卡片上可选 5/10/30/60 分钟，默认 10 分钟；到点自动关闭，提前手动切换会取消定时器 |
 | 定时任务 | 独立页面管理一次性、每天、每周任务；可打开或关闭设备，支持暂停与删除 |
 | 状态持久化 | 电平、别名、电平语义与定时任务落盘到 JSON；服务启动时恢复电平并执行已到期的一次性任务 |
-| 物理位置 | 每个引脚同时显示 BCM 编号与 40-pin 物理针脚号 |
+| 引脚布局 | 独立「GPIO 布局」页面按物理位置展示排针，标注 GPIO、5V、3V3、GND 与 HAT 保留脚的功能；点击 GPIO 可定位到控制面板卡片 |
 | 单管理员 | 首次启动生成随机强密码，无默认密码；强制修改初始密码 |
 | 单点登录 | 可选接入 [home-gate](https://github.com/LinuxSuRen/home-gate)：授权码 + PKCE、JWKS/EdDSA 校验、单点登出；本地密码登录保留为兜底 |
 | 移动端 | 320px 宽度起可用，手机浏览器可直接操作 |
@@ -46,10 +51,18 @@ pi-panel 是一个**单二进制**的树莓派管理面板。Go 后端直接操�
 
 **临时开启与定时任务**：两者都按设备语义工作，反相引脚的「打开设备」会自动写入物理低电平。临时开启会在指定时长后自动执行「关闭设备」；定时任务在服务后台每秒检查，按面板所在时区执行。一次性任务执行后自动禁用，每天/每周任务会保留并计算下次执行时间。
 
+**硬件识别与引脚布局**：顶栏「GPIO 布局」展示解析出的板卡信息和物理排针图。奇数码在左、偶数码在右，从左到右、从上到下与板子正面一致；GPIO 用绿色标记，电源、接地和 HAT 保留脚分别用不同颜色标记，并附带 I2C / UART / SPI / PWM 等复用功能。早期 Model B Rev 1.0 的第 26 脚会自动显示为 GPIO21，而不是后期板卡上的 GPIO7。
+
+**设备温度**：从 `/sys/class/thermal/thermal_zone*/temp` 读取 SoC 温度（毫摄氏度转换为摄氏度），优先 `thermal_zone0`。顶栏、状态栏和引脚布局页都会显示；没有可用传感器时隐藏，不影响面板其他功能。
+
+**总线状态**：「GPIO 布局」页展示 I2C / SPI / UART 的启用状态。只有存在 `/dev/i2c-*`、`/dev/spidev*`、`/dev/ttyAMA*`、`/dev/ttyS*` 等设备节点时才标记为「已启用」；配置已打开但设备节点缺失时标记为「待重启」。同时展示启动配置中的相关行，以及串口控制台占用、SPI overlay 限制等提示。该检测完全只读，不修改 `/boot` 配置。
+
+![定时任务页面](docs/screenshots/tasks.png)
+
 ## 硬件与系统要求
 
 - **已验证**：Raspberry Pi 2 Model B Rev 1.1（BCM2836，armv7），Raspbian GNU/Linux 13，kernel 6.18，`/dev/gpiochip0`
-- 其他带 40-pin 排针的树莓派型号理论上可用，但本阶段未逐一验证
+- 其他 40-pin 树莓派型号会根据修订版本自动识别；26-pin 老款板卡按实际引脚表展示，但未逐一实测
 - Linux 内核需要 GPIO 字符设备（`/dev/gpiochip0`）；Raspberry Pi OS 默认具备
 - 运行用户需要在 `gpio` 组中；Raspberry Pi OS 的 `pi` 用户默认已加入，无需 root
 - 发布包为 `linux/armv7`，适用于 32 位 Raspberry Pi OS；64 位系统请使用 `arm64` 包
@@ -244,7 +257,7 @@ SSO 参数也支持对应的 `PI_PANEL_SSO_ISSUER`、`PI_PANEL_SSO_CLIENT_ID`、
 | `POST` | `/api/logout` | 退出登录 |
 | `GET` | `/api/me` | 当前用户与是否必须改密 |
 | `PUT` | `/api/password` | 修改密码，参数 `current_password`、`new_password` |
-| `GET` | `/api/system` | 主机名、型号、后端、版本 |
+| `GET` | `/api/system` | 主机名、后端、版本、`board`（型号、修订版本、处理器、内存、制造商、排针数量与完整 `pinout`）、`temperature`（`celsius`、`source`）和 `buses`（I2C / SPI / UART 状态） |
 | `GET` | `/api/gpios` | 全部引脚、别名、当前电平与 `inverted` 语义 |
 | `PUT` | `/api/gpios/{pin}` | 设置引脚配置，参数 `alias`（空字符串表示清除）和/或 `inverted`（布尔值） |
 | `PUT` | `/api/gpios/{pin}/level` | 设置物理电平，参数 `level` 为 `0` 或 `1`；同时取消该引脚的临时开启定时器 |
@@ -299,8 +312,9 @@ npm run screenshots
 
 ```text
 cmd/               命令行入口（serve、version、reset-password）
-internal/board     树莓派 2B 引脚表
+internal/board     修订版本解析、物理排针表与可用 GPIO 映射
 internal/gpio      原生 GPIO 字符设备与 mock 后端
+internal/system    板卡温度、总线状态与主机信息只读检测
 internal/store     JSON 状态持久化
 internal/task      定时任务模型、校验与下次执行时间
 internal/scheduler 后台任务调度与 GPIO 执行

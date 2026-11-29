@@ -152,6 +152,66 @@ test('temporary switch and scheduled task page', async ({ page }) => {
   await expect(page.getByText('个引脚已开启')).toBeVisible()
 })
 
+test('board layout identifies pins and roles', async ({ page }) => {
+  await page.goto('/')
+  await page.getByLabel('密码').fill('E2e-Passw0rd!')
+  await page.getByRole('button', { name: '登录' }).click()
+  await expect(page.getByText('个引脚已开启')).toBeVisible()
+
+  await page.getByRole('button', { name: 'GPIO 布局' }).click()
+  await expect(page.locator('.board-page h1')).toBeVisible()
+  await expect(page.getByRole('heading', { name: /Pin GPIO 排针/ })).toBeVisible()
+  await expect(page.locator('.board-fact', { hasText: '排针' })).toContainText('40 Pin')
+
+  const layout = page.locator('.board-layout')
+  await expect(layout.locator('.header-pin--gpio')).toHaveCount(26)
+  await expect(layout.locator('.header-pin--power')).toHaveCount(4)
+  await expect(layout.locator('.header-pin--ground')).toHaveCount(8)
+  await expect(layout.locator('.header-pin--reserved')).toHaveCount(2)
+  await expect(layout.locator('.header-pin--power').nth(2)).toContainText('5V')
+  await expect(layout.locator('.header-pin--ground').first()).toContainText('GND')
+  await expect(layout.locator('.header-pin--reserved').first()).toContainText('ID_SD')
+
+  await layout.getByRole('button', { name: /GPIO18/ }).click()
+  await expect(page.getByRole('tab', { name: /全部引脚/ })).toHaveAttribute('aria-selected', 'true')
+  await expect(page.locator('article[data-gpio-pin="18"]')).toBeVisible()
+})
+
+test('system temperature and bus status are displayed when available', async ({ page }) => {
+  await page.route('**/api/system', async route => {
+    const response = await route.fetch()
+    const payload = await response.json()
+    payload.data.temperature = { celsius: 42.8, source: 'thermal_zone0' }
+    payload.data.buses = {
+      i2c: { enabled: true, devices: ['i2c-1'] },
+      spi: { enabled: false, configured: true, devices: [], config: ['dtparam=spi=on'] },
+      uart: {
+        enabled: true,
+        devices: ['serial0 → ttyAMA0'],
+        note: '串口已被内核控制台占用'
+      }
+    }
+    await route.fulfill({ response, json: payload })
+  })
+
+  await page.goto('/')
+  await page.getByLabel('密码').fill('E2e-Passw0rd!')
+  await page.getByRole('button', { name: '登录' }).click()
+  await expect(page.getByText('个引脚已开启')).toBeVisible()
+
+  await expect(page.locator('.chip--temp')).toHaveText('42.8°C')
+  await page.getByRole('button', { name: 'GPIO 布局' }).click()
+  await expect(page.locator('.board-fact', { hasText: 'SoC 温度' })).toContainText('42.8°C')
+
+  await expect(page.getByRole('heading', { name: '总线状态' })).toBeVisible()
+  await expect(page.locator('.bus-item')).toHaveCount(3)
+  await expect(page.locator('.bus-item--on')).toHaveCount(2)
+  await expect(page.locator('.bus-item--pending')).toHaveCount(1)
+  await expect(page.locator('.bus-item', { hasText: 'I2C' })).toContainText('i2c-1')
+  await expect(page.locator('.bus-item', { hasText: 'SPI' })).toContainText('待重启')
+  await expect(page.locator('.bus-item', { hasText: 'UART' })).toContainText('串口已被内核控制台占用')
+})
+
 test('layout does not overflow at 320px', async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 800 })
   await page.goto('/')
@@ -176,4 +236,11 @@ test('layout does not overflow at 320px', async ({ page }) => {
     () => document.documentElement.scrollWidth - document.documentElement.clientWidth
   )
   expect(taskOverflow).toBeLessThanOrEqual(0)
+
+  await page.getByRole('button', { name: 'GPIO 布局' }).click()
+  await expect(page.getByRole('heading', { name: /Pin GPIO 排针/ })).toBeVisible()
+  const boardOverflow = await page.evaluate(
+    () => document.documentElement.scrollWidth - document.documentElement.clientWidth
+  )
+  expect(boardOverflow).toBeLessThanOrEqual(0)
 })

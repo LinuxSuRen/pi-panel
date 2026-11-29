@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/LinuxSuRen/pi-panel/internal/auth"
+	"github.com/LinuxSuRen/pi-panel/internal/board"
 	"github.com/LinuxSuRen/pi-panel/internal/gpio"
 	"github.com/LinuxSuRen/pi-panel/internal/scheduler"
 	"github.com/LinuxSuRen/pi-panel/internal/server"
@@ -126,6 +127,7 @@ func runServe(ctx context.Context, info BuildInfo, opts *serveOptions) error {
 		Date:         info.Date,
 		Hostname:     system.Hostname(),
 		Model:        system.Model(),
+		Board:        board.Detect(),
 		StartedAt:    time.Now(),
 	})
 	if err != nil {
