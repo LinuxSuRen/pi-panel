@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/LinuxSuRen/pi-panel/internal/sensor"
 	"github.com/LinuxSuRen/pi-panel/internal/settings"
 	"github.com/LinuxSuRen/pi-panel/internal/task"
 )
@@ -262,6 +263,76 @@ func TestOldSettingsDocumentGetsDefaults(t *testing.T) {
 	}
 	if got := s.Settings().Thermal; got.ShutdownCelsius != settings.DefaultShutdownCelsius {
 		t.Fatalf("old document defaults = %+v", got)
+	}
+}
+
+func TestSensorCRUDPersists(t *testing.T) {
+	dir := t.TempDir()
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	created, err := s.AddSensor(sensor.Config{
+		Name: "环境温度", Type: sensor.TypeDS18B20, Pin: 4,
+		Address: "28-0316a4b1c2d3", Enabled: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if created.ID == "" {
+		t.Fatal("sensor ID was not generated")
+	}
+	if _, err := s.AddSensor(sensor.Config{
+		Name: "环境温度2", Type: sensor.TypeDS18B20, Pin: 17, Enabled: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AddSensor(sensor.Config{
+		Name: "环境温度", Type: sensor.TypeDS18B20, Pin: 18, Enabled: true,
+	}); !errors.Is(err, ErrSensorConflict) {
+		t.Fatalf("duplicate name = %v, want ErrSensorConflict", err)
+	}
+	if _, err := s.AddSensor(sensor.Config{
+		Name: "无效", Type: sensor.TypeDS18B20, Pin: 0, Enabled: true,
+	}); !errors.Is(err, ErrSensorInvalid) {
+		t.Fatalf("invalid sensor = %v, want ErrSensorInvalid", err)
+	}
+
+	name := "机箱温度"
+	pin := 27
+	enabled := false
+	updated, err := s.UpdateSensor(created.ID, sensor.Update{
+		Name: &name, Pin: &pin, Enabled: &enabled,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.Name != "机箱温度" || updated.Pin != 27 || updated.Enabled || updated.Address != created.Address {
+		t.Fatalf("updated sensor = %+v", updated)
+	}
+	if _, err := s.UpdateSensor("missing", sensor.Update{Name: &name}); !errors.Is(err, ErrSensorMissing) {
+		t.Fatalf("missing sensor = %v, want ErrSensorMissing", err)
+	}
+
+	reloaded, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	values := reloaded.Sensors()
+	if len(values) != 2 {
+		t.Fatalf("saved sensors = %+v", values)
+	}
+	if values[0].Name != "机箱温度" || values[0].Pin != 27 || values[0].Enabled {
+		t.Fatalf("sensor not reloaded: %+v", values[0])
+	}
+	if err := reloaded.DeleteSensor(created.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := reloaded.DeleteSensor(created.ID); !errors.Is(err, ErrSensorMissing) {
+		t.Fatalf("second delete = %v, want ErrSensorMissing", err)
+	}
+	if len(reloaded.Sensors()) != 1 {
+		t.Fatalf("sensor was not deleted: %+v", reloaded.Sensors())
 	}
 }
 

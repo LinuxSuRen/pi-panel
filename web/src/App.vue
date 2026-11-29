@@ -3,7 +3,9 @@ import { computed, nextTick, onMounted, ref } from 'vue'
 import {
   getGPIOs,
   getMe,
+  getMetrics,
   getSSO,
+  getSensors,
   getSystem,
   logout,
   setLevel,
@@ -12,7 +14,9 @@ import {
 import { notify } from './toast'
 import LoginView from './components/LoginView.vue'
 import PasswordView from './components/PasswordView.vue'
+import DashboardView from './components/DashboardView.vue'
 import GPIOCard from './components/GPIOCard.vue'
+import SensorView from './components/SensorView.vue'
 import BoardView from './components/BoardView.vue'
 import PinSettingsDialog from './components/PinSettingsDialog.vue'
 import TaskView from './components/TaskView.vue'
@@ -27,10 +31,12 @@ const booting = ref(true)
 const bootError = ref('')
 const me = ref(null)
 const system = ref(null)
+const metrics = ref(null)
 const gpios = ref([])
+const sensors = ref({})
 const loading = ref(false)
 const loadError = ref('')
-const view = ref('panel')
+const view = ref('dashboard')
 const forcedPassword = ref(false)
 const pinTab = ref(readPinTab())
 const aliasTarget = ref(null)
@@ -45,6 +51,14 @@ const tabs = computed(() => [
   { key: 'aliased', label: '已命名', count: aliasedGPIOs.value.length },
   { key: 'all', label: '全部引脚', count: gpios.value.length }
 ])
+const navItems = [
+  { key: 'dashboard', label: '首页' },
+  { key: 'gpio', label: 'GPIO 管理' },
+  { key: 'sensors', label: '传感器' },
+  { key: 'board', label: 'GPIO 布局' },
+  { key: 'tasks', label: '定时任务' },
+  { key: 'settings', label: '系统设置' }
+]
 const enabledCount = computed(() => gpios.value.filter(isDeviceOn).length)
 const modelLabel = computed(() => {
   const info = system.value
@@ -95,7 +109,7 @@ function selectPinTab(tab) {
 }
 
 async function focusPin(pin) {
-  view.value = 'panel'
+  view.value = 'gpio'
   selectPinTab('all')
   await nextTick()
   const card = document.querySelector(`[data-gpio-pin="${pin}"]`)
@@ -120,7 +134,7 @@ async function boot() {
   } catch (error) {
     if (error.code === 'unauthorized') {
       me.value = null
-      view.value = 'panel'
+      view.value = 'dashboard'
       tryAutoSSO()
     } else {
       bootError.value = error.message
@@ -155,9 +169,16 @@ async function loadPanel() {
   loading.value = true
   loadError.value = ''
   try {
-    const [info, list] = await Promise.all([getSystem(), getGPIOs()])
+    const [info, list, sensorPayload, usage] = await Promise.all([
+      getSystem(),
+      getGPIOs(),
+      getSensors(),
+      getMetrics()
+    ])
     system.value = info
     gpios.value = Array.isArray(list) ? list : []
+    sensors.value = sensorPayload || {}
+    metrics.value = usage || null
   } catch (error) {
     if (!handleAuthError(error)) loadError.value = error.message
   } finally {
@@ -168,7 +189,7 @@ async function loadPanel() {
 function handleAuthError(error) {
   if (error.code === 'unauthorized') {
     me.value = null
-    view.value = 'panel'
+    view.value = 'dashboard'
     forcedPassword.value = false
     aliasTarget.value = null
     notify('登录状态已失效，请重新登录', 'error')
@@ -191,19 +212,19 @@ async function handleLogin(user) {
     return
   }
   forcedPassword.value = false
-  view.value = 'panel'
+  view.value = 'dashboard'
   await loadPanel()
 }
 
 function handlePasswordDone(user) {
   me.value = user
   forcedPassword.value = false
-  view.value = 'panel'
+  view.value = 'dashboard'
   loadPanel()
 }
 
 function handlePasswordCancel() {
-  if (!forcedPassword.value) view.value = 'panel'
+  if (!forcedPassword.value) view.value = 'dashboard'
 }
 
 function openPassword() {
@@ -226,10 +247,12 @@ async function handleLogout() {
     loggingOut.value = false
     me.value = null
     system.value = null
+    metrics.value = null
     gpios.value = []
+    sensors.value = {}
     aliasTarget.value = null
     forcedPassword.value = false
-    view.value = 'panel'
+    view.value = 'dashboard'
   }
 }
 
@@ -319,7 +342,7 @@ function handlePinSaved(updated) {
         <img class="topbar__logo" src="/logo.svg" alt="pi-panel logo" />
         <span class="topbar__title">
           <strong>pi-panel</strong>
-          <small>树莓派 GPIO 管理面板</small>
+          <small>树莓派设备管理面板</small>
         </span>
       </a>
 
@@ -332,32 +355,18 @@ function handlePinSaved(updated) {
       </div>
 
       <div class="topbar__actions">
+        <template v-for="item in navItems" :key="item.key">
+          <button
+            v-if="view !== 'password'"
+            class="btn btn--ghost"
+            type="button"
+            @click="view = view === item.key && item.key !== 'dashboard' ? 'dashboard' : item.key"
+          >
+            {{ view === item.key && item.key !== 'dashboard' ? '返回面板' : item.label }}
+          </button>
+        </template>
         <button
           v-if="view !== 'password'"
-          class="btn btn--ghost"
-          type="button"
-          @click="view = view === 'board' ? 'panel' : 'board'"
-        >
-          {{ view === 'board' ? '返回面板' : 'GPIO 布局' }}
-        </button>
-        <button
-          v-if="view !== 'password'"
-          class="btn btn--ghost"
-          type="button"
-          @click="view = view === 'tasks' ? 'panel' : 'tasks'"
-        >
-          {{ view === 'tasks' ? '返回面板' : '定时任务' }}
-        </button>
-        <button
-          v-if="view !== 'password'"
-          class="btn btn--ghost"
-          type="button"
-          @click="view = view === 'settings' ? 'panel' : 'settings'"
-        >
-          {{ view === 'settings' ? '返回面板' : '系统设置' }}
-        </button>
-        <button
-          v-if="view === 'panel'"
           class="btn btn--ghost"
           type="button"
           @click="openPassword"
@@ -377,6 +386,25 @@ function handlePinSaved(updated) {
         @done="handlePasswordDone"
         @cancel="handlePasswordCancel"
         @auth-error="handleAuthError"
+      />
+
+      <DashboardView
+        v-else-if="view === 'dashboard'"
+        :system="system"
+        :metrics="metrics"
+        :gpios="gpios"
+        :sensors="sensors"
+        @toggle="togglePin"
+        @navigate="view = $event"
+        @refresh="loadPanel"
+      />
+
+      <SensorView
+        v-else-if="view === 'sensors'"
+        :payload="sensors"
+        :gpios="gpios"
+        @auth-error="handleAuthError"
+        @reload="loadPanel"
       />
 
       <TaskView
@@ -400,7 +428,7 @@ function handlePinSaved(updated) {
         @select="focusPin"
       />
 
-      <template v-else>
+      <template v-else-if="view === 'gpio'">
         <section class="statusbar" aria-label="面板概况">
           <div class="statusbar__summary">
             <span class="live-dot" aria-hidden="true"></span>
@@ -471,7 +499,7 @@ function handlePinSaved(updated) {
           LinuxSuRen/pi-panel
         </a>
       </p>
-      <p>GPIO 输出控制 · 切换前请确认接线</p>
+      <p>设备概览 · 传感器读数 · 系统监控 · GPIO 与自动化</p>
     </footer>
   </div>
 

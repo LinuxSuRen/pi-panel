@@ -2,6 +2,8 @@
 package store
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,6 +17,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/LinuxSuRen/pi-panel/internal/board"
+	"github.com/LinuxSuRen/pi-panel/internal/sensor"
 	"github.com/LinuxSuRen/pi-panel/internal/settings"
 	"github.com/LinuxSuRen/pi-panel/internal/task"
 )
@@ -41,6 +44,12 @@ var (
 	ErrLevelInvalid = errors.New("电平只能是 0 或 1")
 	// ErrTaskMissing means the task ID does not exist.
 	ErrTaskMissing = errors.New("定时任务不存在")
+	// ErrSensorMissing means the sensor ID does not exist.
+	ErrSensorMissing = errors.New("传感器不存在")
+	// ErrSensorInvalid means the sensor definition is not usable.
+	ErrSensorInvalid = errors.New("传感器配置不正确")
+	// ErrSensorConflict means another sensor already uses the same name.
+	ErrSensorConflict = errors.New("传感器名称已被使用")
 )
 
 // Admin is the single administrator account of the panel.
@@ -66,6 +75,7 @@ type Data struct {
 	Pins     map[int]PinState  `json:"pins"`
 	Tasks    []task.Task       `json:"tasks,omitempty"`
 	Settings settings.Settings `json:"settings,omitempty"`
+	Sensors  []sensor.Config   `json:"sensors,omitempty"`
 }
 
 // Store guards the panel document and writes it atomically.
@@ -92,6 +102,7 @@ func Open(dir string) (*Store, error) {
 			Version:  currentVersion,
 			Pins:     map[int]PinState{},
 			Settings: settings.Default(),
+			Sensors:  []sensor.Config{},
 		}
 	case err != nil:
 		return nil, fmt.Errorf("读取 %s: %w", s.path, err)
@@ -415,6 +426,88 @@ func (s *Store) MarkTaskRun(id string, at time.Time) error {
 	})
 }
 
+// Sensors returns a copy of every configured sensor.
+func (s *Store) Sensors() []sensor.Config {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return append([]sensor.Config(nil), s.data.Sensors...)
+}
+
+// AddSensor validates and stores a new sensor. An empty ID is generated.
+func (s *Store) AddSensor(value sensor.Config) (sensor.Config, error) {
+	stored, err := sensor.Normalize(value)
+	if err != nil {
+		return sensor.Config{}, fmt.Errorf("%w: %v", ErrSensorInvalid, err)
+	}
+	if stored.ID == "" {
+		stored.ID, err = newSensorID()
+		if err != nil {
+			return sensor.Config{}, err
+		}
+	}
+	err = s.update(func(d *Data) error {
+		for _, existing := range d.Sensors {
+			if existing.ID == stored.ID {
+				return fmt.Errorf("传感器 ID 已存在")
+			}
+			if strings.EqualFold(existing.Name, stored.Name) {
+				return ErrSensorConflict
+			}
+		}
+		d.Sensors = append(d.Sensors, stored)
+		return nil
+	})
+	return stored, err
+}
+
+// UpdateSensor applies a partial edit to an existing sensor.
+func (s *Store) UpdateSensor(id string, update sensor.Update) (sensor.Config, error) {
+	var stored sensor.Config
+	err := s.update(func(d *Data) error {
+		for i := range d.Sensors {
+			if d.Sensors[i].ID != id {
+				continue
+			}
+			value, err := update.Apply(d.Sensors[i])
+			if err != nil {
+				return fmt.Errorf("%w: %v", ErrSensorInvalid, err)
+			}
+			value.ID = d.Sensors[i].ID
+			for j, existing := range d.Sensors {
+				if j != i && strings.EqualFold(existing.Name, value.Name) {
+					return ErrSensorConflict
+				}
+			}
+			d.Sensors[i] = value
+			stored = value
+			return nil
+		}
+		return ErrSensorMissing
+	})
+	return stored, err
+}
+
+// DeleteSensor removes a sensor by ID.
+func (s *Store) DeleteSensor(id string) error {
+	return s.update(func(d *Data) error {
+		for i, existing := range d.Sensors {
+			if existing.ID == id {
+				d.Sensors = append(d.Sensors[:i], d.Sensors[i+1:]...)
+				return nil
+			}
+		}
+		return ErrSensorMissing
+	})
+}
+
+func newSensorID() (string, error) {
+	buf := make([]byte, 8)
+	if _, err := rand.Read(buf); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(buf), nil
+}
+
 func validateAlias(alias string) error {
 	if alias == "" {
 		return nil
@@ -456,6 +549,7 @@ func (d Data) clone() Data {
 		out.Pins[pin] = state
 	}
 	out.Tasks = append([]task.Task(nil), d.Tasks...)
+	out.Sensors = append([]sensor.Config(nil), d.Sensors...)
 	return out
 }
 

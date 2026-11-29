@@ -47,7 +47,7 @@ async function submit() {
         <img src="/logo.svg" alt="pi-panel logo" />
         <div>
           <h1>pi-panel</h1>
-          <p>树莓派 GPIO 管理面板</p>
+          <p>树莓派设备管理面板</p>
         </div>
       </div>
 
@@ -93,7 +93,7 @@ async function submit() {
     </section>
     <p class="auth-foot">
       <a href="https://github.com/LinuxSuRen/pi-panel" target="_blank" rel="noopener">LinuxSuRen/pi-panel</a>
-      · GPIO 输出控制
+      · GPIO · 传感器 · 系统监控
     </p>
   </div>
 </template>

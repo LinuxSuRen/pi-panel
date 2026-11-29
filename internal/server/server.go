@@ -21,6 +21,7 @@ import (
 	"github.com/LinuxSuRen/pi-panel/internal/auth"
 	"github.com/LinuxSuRen/pi-panel/internal/board"
 	"github.com/LinuxSuRen/pi-panel/internal/gpio"
+	"github.com/LinuxSuRen/pi-panel/internal/sensor"
 	"github.com/LinuxSuRen/pi-panel/internal/settings"
 	"github.com/LinuxSuRen/pi-panel/internal/sso"
 	"github.com/LinuxSuRen/pi-panel/internal/store"
@@ -53,8 +54,16 @@ type Config struct {
 	Board         board.Info
 	Temperature   func() *system.Temperature
 	Buses         func() system.Buses
+	Metrics       func() system.Metrics
 	ThermalStatus func() thermal.Status
+	Sensors       SensorReader
 	StartedAt     time.Time
+}
+
+// SensorReader supplies live readings for configured sensors.
+type SensorReader interface {
+	Read(sensor.Config) (*sensor.Reading, error)
+	Discover() []sensor.Device
 }
 
 // Server serves the panel API and UI.
@@ -85,6 +94,12 @@ func New(cfg Config) (*Server, error) {
 	if cfg.Buses == nil {
 		cfg.Buses = system.DetectBuses
 	}
+	if cfg.Metrics == nil {
+		cfg.Metrics = system.ReadMetrics
+	}
+	if cfg.Sensors == nil {
+		cfg.Sensors = sensor.NewReader("")
+	}
 	s := &Server{
 		cfg:     cfg,
 		mux:     http.NewServeMux(),
@@ -112,6 +127,11 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/settings", s.requireAuth(s.handleGetSettings))
 	s.mux.HandleFunc("PUT /api/settings/thermal", s.requireAuth(s.handleUpdateThermal))
 	s.mux.HandleFunc("GET /api/system", s.requireAuth(s.handleSystem))
+	s.mux.HandleFunc("GET /api/metrics", s.requireAuth(s.handleMetrics))
+	s.mux.HandleFunc("GET /api/sensors", s.requireAuth(s.handleListSensors))
+	s.mux.HandleFunc("POST /api/sensors", s.requireAuth(s.handleCreateSensor))
+	s.mux.HandleFunc("PUT /api/sensors/{id}", s.requireAuth(s.handleUpdateSensor))
+	s.mux.HandleFunc("DELETE /api/sensors/{id}", s.requireAuth(s.handleDeleteSensor))
 	s.mux.HandleFunc("GET /api/gpios", s.requireAuth(s.handleListGPIO))
 	s.mux.HandleFunc("PUT /api/gpios/{pin}", s.requireAuth(s.handleSetPinConfig))
 	s.mux.HandleFunc("PUT /api/gpios/{pin}/level", s.requireAuth(s.handleSetLevel))
@@ -405,6 +425,122 @@ func (s *Server) handleSystem(w http.ResponseWriter, _ *http.Request) {
 		"temperature": s.cfg.Temperature(),
 		"buses":       s.cfg.Buses(),
 	})
+}
+
+func (s *Server) handleMetrics(w http.ResponseWriter, _ *http.Request) {
+	writeData(w, http.StatusOK, s.cfg.Metrics())
+}
+
+type sensorView struct {
+	ID      string          `json:"id"`
+	Name    string          `json:"name"`
+	Type    string          `json:"type"`
+	Pin     int             `json:"pin"`
+	Address string          `json:"address,omitempty"`
+	Enabled bool            `json:"enabled"`
+	Reading *sensor.Reading `json:"reading,omitempty"`
+	Error   string          `json:"error,omitempty"`
+}
+
+func (s *Server) sensorView(value sensor.Config) sensorView {
+	view := sensorView{
+		ID:      value.ID,
+		Name:    value.Name,
+		Type:    value.Type,
+		Pin:     value.Pin,
+		Address: value.Address,
+		Enabled: value.Enabled,
+	}
+	if !value.Enabled {
+		return view
+	}
+	reading, err := s.cfg.Sensors.Read(value)
+	if err != nil {
+		view.Error = err.Error()
+		return view
+	}
+	view.Reading = reading
+	return view
+}
+
+func (s *Server) handleListSensors(w http.ResponseWriter, _ *http.Request) {
+	values := s.cfg.Store.Sensors()
+	views := make([]sensorView, 0, len(values))
+	for _, value := range values {
+		views = append(views, s.sensorView(value))
+	}
+	writeData(w, http.StatusOK, map[string]any{
+		"types":      sensor.SupportedTypes(),
+		"sensors":    views,
+		"discovered": s.cfg.Sensors.Discover(),
+	})
+}
+
+func (s *Server) handleCreateSensor(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Name    string `json:"name"`
+		Type    string `json:"type"`
+		Pin     int    `json:"pin"`
+		Address string `json:"address"`
+		Enabled *bool  `json:"enabled"`
+	}
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	if req.Type == "" {
+		req.Type = sensor.TypeDS18B20
+	}
+	enabled := true
+	if req.Enabled != nil {
+		enabled = *req.Enabled
+	}
+	stored, err := s.cfg.Store.AddSensor(sensor.Config{
+		Name:    req.Name,
+		Type:    req.Type,
+		Pin:     req.Pin,
+		Address: req.Address,
+		Enabled: enabled,
+	})
+	if err != nil {
+		writeSensorError(w, err)
+		return
+	}
+	writeData(w, http.StatusOK, s.sensorView(stored))
+}
+
+func (s *Server) handleUpdateSensor(w http.ResponseWriter, r *http.Request) {
+	var update sensor.Update
+	if !decodeJSON(w, r, &update) {
+		return
+	}
+	stored, err := s.cfg.Store.UpdateSensor(strings.TrimSpace(r.PathValue("id")), update)
+	if err != nil {
+		writeSensorError(w, err)
+		return
+	}
+	writeData(w, http.StatusOK, s.sensorView(stored))
+}
+
+func (s *Server) handleDeleteSensor(w http.ResponseWriter, r *http.Request) {
+	if err := s.cfg.Store.DeleteSensor(strings.TrimSpace(r.PathValue("id"))); err != nil {
+		writeSensorError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func writeSensorError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, sensor.ErrInvalid), errors.Is(err, store.ErrSensorInvalid):
+		writeError(w, http.StatusBadRequest, "sensor_invalid")
+	case errors.Is(err, store.ErrSensorConflict):
+		writeError(w, http.StatusConflict, "sensor_conflict")
+	case errors.Is(err, store.ErrSensorMissing):
+		writeError(w, http.StatusNotFound, "sensor_missing")
+	default:
+		slog.Error("save sensor", "error", err)
+		writeError(w, http.StatusInternalServerError, "internal")
+	}
 }
 
 func (s *Server) handleListGPIO(w http.ResponseWriter, _ *http.Request) {

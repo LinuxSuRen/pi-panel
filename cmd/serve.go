@@ -49,8 +49,8 @@ func newServeCmd(info BuildInfo) *cobra.Command {
 	opts := &serveOptions{}
 	cmd := &cobra.Command{
 		Use:   "serve",
-		Short: "启动 GPIO 管理面板",
-		Long:  "启动 Web 管理面板。默认监听所有网卡的 8090 端口，首次启动会创建管理员并生成随机密码。",
+		Short: "启动树莓派设备管理面板",
+		Long:  "启动树莓派设备管理 Web 面板。默认监听所有网卡的 8090 端口，首次启动会创建管理员并生成随机密码。",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return runServe(cmd.Context(), info, opts)
@@ -58,7 +58,7 @@ func newServeCmd(info BuildInfo) *cobra.Command {
 	}
 	flags := cmd.Flags()
 	flags.StringVar(&opts.listen, "listen", ":8090", "HTTP 监听地址")
-	flags.StringVar(&opts.dataDir, "data-dir", "./data", "数据目录，保存管理员、GPIO 状态和定时任务")
+	flags.StringVar(&opts.dataDir, "data-dir", "./data", "数据目录，保存管理员、GPIO 状态、传感器、定时任务与系统设置")
 	flags.StringVar(&opts.chip, "chip", "gpiochip0", "GPIO 字符设备名称")
 	flags.StringVar(&opts.backend, "backend", "auto", "GPIO 后端：auto、native 或 mock")
 	flags.BoolVar(&opts.debug, "debug", false, "输出调试日志")

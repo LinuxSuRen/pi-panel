@@ -1,5 +1,5 @@
 [Unit]
-Description=pi-panel Raspberry Pi GPIO management panel
+Description=pi-panel Raspberry Pi device management panel
 Documentation=https://github.com/LinuxSuRen/pi-panel
 After=network-online.target
 Wants=network-online.target
