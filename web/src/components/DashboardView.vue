@@ -21,6 +21,7 @@ const modelLabel = computed(() =>
 const sensorList = computed(() => props.sensors.sensors || [])
 const activeSensors = computed(() => sensorList.value.filter(item => item.enabled))
 const onGPIOs = computed(() => props.gpios.filter(isOn))
+const switchGPIOs = computed(() => props.gpios.filter(gpio => Boolean(gpio.alias) || gpio.managed))
 const cpuPercent = computed(() => readPercent(props.metrics && props.metrics.cpu_percent))
 const memory = computed(() => props.metrics && props.metrics.memory)
 const disk = computed(() => props.metrics && props.metrics.disk)
@@ -159,18 +160,21 @@ function gpioLabel(gpio) {
       <div class="panel-card__head">
         <div>
           <h2>电子开关</h2>
-          <p class="muted">当前开启的设备，开关按引脚的电平语义显示。</p>
+          <p class="muted">已命名或操作过的设备，开关按引脚的电平语义显示，关闭状态也可直接打开。</p>
         </div>
         <button class="btn btn--ghost btn--sm" type="button" @click="emit('navigate', 'gpio')">
           管理 GPIO
         </button>
       </div>
 
-      <div v-if="!onGPIOs.length" class="dashboard-empty">
-        <p>当前没有开启的设备。</p>
+      <div v-if="!switchGPIOs.length" class="dashboard-empty">
+        <p>还没有电子开关。给 GPIO 设置别名或切换过电平后，就会显示在这里。</p>
+        <button class="btn btn--primary btn--sm" type="button" @click="emit('navigate', 'gpio')">
+          管理 GPIO
+        </button>
       </div>
       <div v-else class="switch-list">
-        <article v-for="gpio in onGPIOs" :key="gpio.pin" class="switch-row">
+        <article v-for="gpio in switchGPIOs" :key="gpio.pin" class="switch-row">
           <div class="switch-row__info">
             <strong>{{ gpioLabel(gpio) }}</strong>
             <span>GPIO {{ gpio.pin }} · {{ gpio.inverted ? '低电平开启' : '高电平开启' }}</span>
@@ -179,12 +183,12 @@ function gpioLabel(gpio) {
             class="switch"
             type="button"
             role="switch"
-            :aria-label="`关闭 ${gpioLabel(gpio)}`"
-            :aria-checked="'true'"
+            :aria-label="`${isOn(gpio) ? '关闭' : '打开'} ${gpioLabel(gpio)}`"
+            :aria-checked="isOn(gpio) ? 'true' : 'false'"
             @click="emit('toggle', gpio)"
           >
             <span class="switch__track"><span class="switch__thumb"></span></span>
-            <span class="switch__text">已开启</span>
+            <span class="switch__text">{{ isOn(gpio) ? '已开启' : '已关闭' }}</span>
           </button>
         </article>
       </div>

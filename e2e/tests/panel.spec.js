@@ -350,6 +350,28 @@ test('dashboard updates from the live stream', async ({ page }) => {
   await expect(cpuCard).toContainText('88.8%')
 })
 
+test('dashboard shows named switches even when they are off', async ({ page }) => {
+  await loginAndOpenGPIO(page)
+  await page.getByRole('tab', { name: /全部引脚/ }).click()
+  const card = page.locator('article', { hasText: 'GPIO 22' })
+  await card.getByRole('button', { name: /设置.*别名/ }).click()
+  await page.getByLabel('别名', { exact: true }).fill('仪表灯')
+  await page.getByRole('button', { name: '保存' }).click()
+  await expect(card.getByRole('heading', { name: '仪表灯' })).toBeVisible()
+
+  const gpioSwitch = card.getByRole('switch')
+  if ((await gpioSwitch.getAttribute('aria-checked')) === 'true') await gpioSwitch.click()
+  await expect(gpioSwitch).toHaveAttribute('aria-checked', 'false')
+
+  await page.getByRole('button', { name: '返回面板' }).click()
+  const row = page.locator('.switch-row', { hasText: '仪表灯' })
+  await expect(row).toBeVisible()
+  await expect(row).toContainText('已关闭')
+  await expect(row.getByRole('switch')).toHaveAttribute('aria-checked', 'false')
+  await row.getByRole('switch').click()
+  await expect(row.getByRole('switch')).toHaveAttribute('aria-checked', 'true')
+})
+
 test('layout does not overflow at 320px', async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 800 })
   await page.goto('/')

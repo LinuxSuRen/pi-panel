@@ -156,8 +156,10 @@ func (r *Reader) Discover() []Device {
 	}
 	devices := make([]Device, 0, len(entries))
 	for _, entry := range entries {
-		address := entry.Name()
-		if !entry.IsDir() || !strings.HasPrefix(address, "28-") {
+		address := strings.ToLower(entry.Name())
+		// sysfs exposes w1 devices as symlinks, so DirEntry.IsDir() is false.
+		// Match the address and try the sample instead of trusting the type bit.
+		if !addressPattern.MatchString(address) {
 			continue
 		}
 		celsius, err := r.readAddress(address)

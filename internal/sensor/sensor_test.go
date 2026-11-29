@@ -68,6 +68,26 @@ func TestReaderReadsAndDiscoversDS18B20(t *testing.T) {
 	}
 }
 
+func TestReaderDiscoversSysfsSymlinks(t *testing.T) {
+	root := t.TempDir()
+	realRoot := filepath.Join(root, "real")
+	address := "28-0000007ff0b6"
+	writeSlave(t, realRoot, address, healthySlave)
+	if err := os.Symlink(filepath.Join(realRoot, address), filepath.Join(root, address)); err != nil {
+		t.Fatal(err)
+	}
+	reader := NewReader(root)
+
+	devices := reader.Discover()
+	if len(devices) != 1 || devices[0].Address != address || devices[0].Celsius != 23.1 {
+		t.Fatalf("symlinked device was not discovered: %+v", devices)
+	}
+	reading, err := reader.Read(Config{Type: TypeDS18B20, Pin: 18, Enabled: true})
+	if err != nil || reading.Celsius != 23.1 || reading.Address != address {
+		t.Fatalf("auto-discovered reading = %+v, %v", reading, err)
+	}
+}
+
 func TestReaderErrors(t *testing.T) {
 	root := t.TempDir()
 	address := "28-0316a4b1c2d3"
