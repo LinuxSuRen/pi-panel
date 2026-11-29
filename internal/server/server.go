@@ -21,10 +21,12 @@ import (
 	"github.com/LinuxSuRen/pi-panel/internal/auth"
 	"github.com/LinuxSuRen/pi-panel/internal/board"
 	"github.com/LinuxSuRen/pi-panel/internal/gpio"
+	"github.com/LinuxSuRen/pi-panel/internal/settings"
 	"github.com/LinuxSuRen/pi-panel/internal/sso"
 	"github.com/LinuxSuRen/pi-panel/internal/store"
 	"github.com/LinuxSuRen/pi-panel/internal/system"
 	"github.com/LinuxSuRen/pi-panel/internal/task"
+	"github.com/LinuxSuRen/pi-panel/internal/thermal"
 )
 
 const (
@@ -37,21 +39,22 @@ const (
 
 // Config wires the server to its dependencies.
 type Config struct {
-	Store        *store.Store
-	GPIO         gpio.Controller
-	Sessions     *auth.Sessions
-	SSO          *sso.Client
-	WebFS        fs.FS
-	PasswordFile string
-	Version      string
-	Commit       string
-	Date         string
-	Hostname     string
-	Model        string
-	Board        board.Info
-	Temperature  func() *system.Temperature
-	Buses        func() system.Buses
-	StartedAt    time.Time
+	Store         *store.Store
+	GPIO          gpio.Controller
+	Sessions      *auth.Sessions
+	SSO           *sso.Client
+	WebFS         fs.FS
+	PasswordFile  string
+	Version       string
+	Commit        string
+	Date          string
+	Hostname      string
+	Model         string
+	Board         board.Info
+	Temperature   func() *system.Temperature
+	Buses         func() system.Buses
+	ThermalStatus func() thermal.Status
+	StartedAt     time.Time
 }
 
 // Server serves the panel API and UI.
@@ -106,6 +109,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/logout", s.requireAuth(s.handleLogout))
 	s.mux.HandleFunc("GET /api/me", s.requireAuth(s.handleMe))
 	s.mux.HandleFunc("PUT /api/password", s.requireAuth(s.handleChangePassword))
+	s.mux.HandleFunc("GET /api/settings", s.requireAuth(s.handleGetSettings))
+	s.mux.HandleFunc("PUT /api/settings/thermal", s.requireAuth(s.handleUpdateThermal))
 	s.mux.HandleFunc("GET /api/system", s.requireAuth(s.handleSystem))
 	s.mux.HandleFunc("GET /api/gpios", s.requireAuth(s.handleListGPIO))
 	s.mux.HandleFunc("PUT /api/gpios/{pin}", s.requireAuth(s.handleSetPinConfig))
@@ -341,6 +346,45 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 		"username":             admin.Username,
 		"must_change_password": false,
 	})
+}
+
+func (s *Server) handleGetSettings(w http.ResponseWriter, _ *http.Request) {
+	writeData(w, http.StatusOK, s.settingsData())
+}
+
+func (s *Server) handleUpdateThermal(w http.ResponseWriter, r *http.Request) {
+	var update settings.ThermalUpdate
+	if !decodeJSON(w, r, &update) {
+		return
+	}
+	thermalSettings, err := s.cfg.Store.UpdateThermalProtection(update)
+	if err != nil {
+		if errors.Is(err, settings.ErrInvalid) {
+			writeError(w, http.StatusBadRequest, "settings_invalid")
+			return
+		}
+		slog.Error("save thermal settings", "error", err)
+		writeError(w, http.StatusInternalServerError, "internal")
+		return
+	}
+	result := s.settingsData()
+	result["thermal"] = thermalSettings
+	writeData(w, http.StatusOK, result)
+}
+
+func (s *Server) settingsData() map[string]any {
+	value := s.cfg.Store.Settings().Thermal
+	if value.IsZero() {
+		value = settings.Default().Thermal
+	}
+	status := thermal.Status{}
+	if s.cfg.ThermalStatus != nil {
+		status = s.cfg.ThermalStatus()
+	}
+	return map[string]any{
+		"thermal": value,
+		"status":  status,
+	}
 }
 
 func (s *Server) handleSystem(w http.ResponseWriter, _ *http.Request) {

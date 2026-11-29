@@ -16,6 +16,7 @@ import GPIOCard from './components/GPIOCard.vue'
 import BoardView from './components/BoardView.vue'
 import PinSettingsDialog from './components/PinSettingsDialog.vue'
 import TaskView from './components/TaskView.vue'
+import SystemSettingsView from './components/SystemSettingsView.vue'
 import ToastStack from './components/ToastStack.vue'
 
 const PIN_TAB_KEY = 'pi-panel.pin-tab'
@@ -348,6 +349,14 @@ function handlePinSaved(updated) {
           {{ view === 'tasks' ? '返回面板' : '定时任务' }}
         </button>
         <button
+          v-if="view !== 'password'"
+          class="btn btn--ghost"
+          type="button"
+          @click="view = view === 'settings' ? 'panel' : 'settings'"
+        >
+          {{ view === 'settings' ? '返回面板' : '系统设置' }}
+        </button>
+        <button
           v-if="view === 'panel'"
           class="btn btn--ghost"
           type="button"
@@ -373,6 +382,12 @@ function handlePinSaved(updated) {
       <TaskView
         v-else-if="view === 'tasks'"
         :gpios="gpios"
+        @auth-error="handleAuthError"
+      />
+
+      <SystemSettingsView
+        v-else-if="view === 'settings'"
+        :temperature="temperature"
         @auth-error="handleAuthError"
       />
 

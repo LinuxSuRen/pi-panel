@@ -63,6 +63,11 @@ try {
   await page.screenshot({ path: `${outputDir}/tasks.png`, fullPage: true })
   await page.getByRole('button', { name: '返回面板' }).click()
 
+  await page.getByRole('button', { name: '系统设置' }).click()
+  await page.getByRole('heading', { name: 'SoC 高温保护' }).waitFor()
+  await page.screenshot({ path: `${outputDir}/settings.png`, fullPage: true })
+  await page.getByRole('button', { name: '返回面板' }).click()
+
   const mobile = await browser.newContext({
     viewport: { width: 390, height: 844 },
     deviceScaleFactor: 2,
