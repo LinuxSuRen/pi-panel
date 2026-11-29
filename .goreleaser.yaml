@@ -1,0 +1,50 @@
+version: 2
+
+project_name: pi-panel
+
+before:
+  hooks:
+    - go mod tidy
+
+builds:
+  - id: pi-panel
+    main: .
+    binary: pi-panel
+    env: [CGO_ENABLED=0]
+    goos: [linux, darwin, windows]
+    goarch: [amd64, arm64, arm]
+    goarm: [7]
+    ignore:
+      - goos: darwin
+        goarch: arm
+      - goos: windows
+        goarch: arm
+    ldflags:
+      - -s -w -X main.version=v{{.Version}} -X main.commit={{.FullCommit}} -X main.date={{.Date}}
+
+archives:
+  - id: pi-panel
+    formats: [tar.gz]
+    name_template: >-
+      {{ .ProjectName }}-{{ .Version }}-{{ .Os }}-{{ .Arch }}{{ if .Arm }}v{{ .Arm }}{{ end }}
+    format_overrides:
+      - goos: windows
+        formats: [zip]
+    files:
+      - LICENSE
+      - README.md
+      - src: deploy/pi-panel.service
+        dst: deploy/pi-panel.service
+
+checksum:
+  name_template: checksums.txt
+
+changelog:
+  sort: asc
+  filters:
+    exclude:
+      - "^docs:"
+      - "^test:"
+      - "^chore:"
+      - Merge pull request
+      - Merge branch
