@@ -1,6 +1,7 @@
 <script setup>
-import { computed, nextTick, onMounted, ref } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 import {
+  getDashboard,
   getGPIOs,
   getMe,
   getMetrics,
@@ -42,6 +43,10 @@ const pinTab = ref(readPinTab())
 const aliasTarget = ref(null)
 const pending = ref({})
 const loggingOut = ref(false)
+const streamLive = ref(false)
+const lastSnapshotAt = ref(null)
+let dashboardStream = null
+let streamFallback = null
 
 const aliasedGPIOs = computed(() => gpios.value.filter(gpio => Boolean(gpio.alias)))
 const visibleGPIOs = computed(() =>
@@ -117,6 +122,7 @@ async function focusPin(pin) {
 }
 
 onMounted(boot)
+onUnmounted(stopStream)
 
 async function boot() {
   booting.value = true
@@ -131,6 +137,7 @@ async function boot() {
       return
     }
     await loadPanel()
+    startStream()
   } catch (error) {
     if (error.code === 'unauthorized') {
       me.value = null
@@ -186,7 +193,63 @@ async function loadPanel() {
   }
 }
 
+function applySnapshot(snapshot) {
+  if (!snapshot || typeof snapshot !== 'object') return
+  if (snapshot.system && typeof snapshot.system === 'object') system.value = snapshot.system
+  if (Array.isArray(snapshot.gpios)) gpios.value = snapshot.gpios
+  if (snapshot.sensors && typeof snapshot.sensors === 'object') sensors.value = snapshot.sensors
+  if (snapshot.metrics && typeof snapshot.metrics === 'object') metrics.value = snapshot.metrics
+  lastSnapshotAt.value = snapshot.at || new Date().toISOString()
+}
+
+function startStream() {
+  if (!me.value || forcedPassword.value || dashboardStream || streamFallback) return
+
+  // Browsers without EventSource fall back to polling the same snapshot.
+  if (typeof EventSource === 'undefined') {
+    streamFallback = window.setInterval(async () => {
+      try {
+        applySnapshot(await getDashboard())
+        streamLive.value = true
+      } catch (error) {
+        if (!handleAuthError(error)) streamLive.value = false
+      }
+    }, 2000)
+    return
+  }
+
+  dashboardStream = new EventSource('/api/dashboard/stream')
+  dashboardStream.addEventListener('snapshot', event => {
+    try {
+      const payload = JSON.parse(event.data)
+      applySnapshot(payload && payload.data)
+      streamLive.value = true
+    } catch {
+      // Ignore a malformed event; the next snapshot will replace the state.
+    }
+  })
+  dashboardStream.onerror = () => {
+    // EventSource reconnects automatically; only stop when the session is gone.
+    getMe().catch(error => {
+      if (!handleAuthError(error)) stopStream()
+    })
+  }
+}
+
+function stopStream() {
+  if (dashboardStream) {
+    dashboardStream.close()
+    dashboardStream = null
+  }
+  if (streamFallback) {
+    window.clearInterval(streamFallback)
+    streamFallback = null
+  }
+  streamLive.value = false
+}
+
 function handleAuthError(error) {
+  stopStream()
   if (error.code === 'unauthorized') {
     me.value = null
     view.value = 'dashboard'
@@ -214,6 +277,7 @@ async function handleLogin(user) {
   forcedPassword.value = false
   view.value = 'dashboard'
   await loadPanel()
+  startStream()
 }
 
 function handlePasswordDone(user) {
@@ -221,6 +285,7 @@ function handlePasswordDone(user) {
   forcedPassword.value = false
   view.value = 'dashboard'
   loadPanel()
+  startStream()
 }
 
 function handlePasswordCancel() {
@@ -233,6 +298,7 @@ function openPassword() {
 }
 
 async function handleLogout() {
+  stopStream()
   if (system.value && system.value.sso_enabled) {
     // 顶层跳转让门户也能清除会话，下次 SSO 登录不会自动回跳。
     window.location.assign('/oauth/logout')
@@ -250,6 +316,7 @@ async function handleLogout() {
     metrics.value = null
     gpios.value = []
     sensors.value = {}
+    lastSnapshotAt.value = null
     aliasTarget.value = null
     forcedPassword.value = false
     view.value = 'dashboard'
@@ -394,6 +461,8 @@ function handlePinSaved(updated) {
         :metrics="metrics"
         :gpios="gpios"
         :sensors="sensors"
+        :live="streamLive"
+        :last-update="lastSnapshotAt"
         @toggle="togglePin"
         @navigate="view = $event"
         @refresh="loadPanel"

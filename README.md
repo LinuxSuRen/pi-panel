@@ -31,7 +31,7 @@ pi-panel 是一个**单二进制**的树莓派设备管理面板。Go 后端直�
 
 | 能力 | 说明 |
 |---|---|
-| 首页总览 | 登录后默认进入 dashboard，集中展示 SoC 温度、CPU/内存/磁盘用量、传感器读数与已开启的电子开关；可直接从首页切换设备 |
+| 首页总览 | 登录后默认进入 dashboard，集中展示 SoC 温度、CPU/内存/磁盘用量、传感器读数与已开启的电子开关；通过 SSE 每 2 秒推送实时数据，可直接从首页切换设备 |
 | 读数传感器 | 管理 DS18B20（1-Wire）传感器：名称、型号、GPIO 引脚与可选设备地址；读取 sysfs `t=` 值并校验 CRC，支持启用、停用、修改与删除 |
 | 资源监控 | 读取 `/proc/stat`、`/proc/meminfo` 与根文件系统 `statfs`，展示 CPU、内存、磁盘百分比及容量；短缓存避免频繁采样 |
 | 硬件识别 | 从设备树与 `/proc/cpuinfo` 解析型号、修订版本、处理器、内存和制造商，自动适配 26-pin / 40-pin 排针 |
@@ -63,7 +63,7 @@ pi-panel 是一个**单二进制**的树莓派设备管理面板。Go 后端直�
 
 **SoC 高温保护**：「系统设置」页可配置自动关机策略。默认启用；温度连续 3 次达到 85°C 时执行关机，降到 75°C 后解除触发状态。为避免瞬时尖峰和命令失败导致反复关机，还提供检测间隔（默认 10 秒）与失败重试间隔（默认 10 分钟）。`--backend mock` 下不会启动保护，也不会执行关机命令。
 
-**首页总览与资源监控**：登录后默认进入 dashboard，把设备温度、CPU、内存、磁盘、传感器读数和电子开关放在同一页。CPU 用量由两次 `/proc/stat` 快照计算（包含 iowait）；内存优先使用 `MemAvailable`，否则回退到 `MemFree + Buffers + Cached`；磁盘使用根文件系统的 `statfs`。采样结果缓存 2 秒，避免刷新页面时反复读取。数据不可用时显示「不可用」，不会让整页加载失败。
+**首页总览与资源监控**：登录后默认进入 dashboard，把设备温度、CPU、内存、磁盘、传感器读数和电子开关放在同一页。页面通过 `EventSource` 订阅 `/api/dashboard/stream`，服务端连接后立即推送一次快照，此后每 2 秒推送一次；断线会自动重连，浏览器不支持 EventSource 时回退到定时请求 `/api/dashboard`。CPU 用量由两次 `/proc/stat` 快照计算（包含 iowait）；内存优先使用 `MemAvailable`，否则回退到 `MemFree + Buffers + Cached`；磁盘使用根文件系统的 `statfs`。采样结果缓存 2 秒，避免刷新页面时反复读取。数据不可用时显示「不可用」，不会让整页加载失败。
 
 **读数传感器**：「传感器」页可添加、编辑、删除 DS18B20，并配置 GPIO 引脚与可选的 `28-xxxxxxxxxxxx` 设备地址。面板只读取 `/sys/bus/w1/devices/28-*/w1_slave`，校验 CRC 后把 `t=` 的毫摄氏度转换为一位小数；不会修改 `/boot/config.txt`。使用前需在 Raspberry Pi OS 启用 `dtoverlay=w1-gpio,gpiopin=<你的引脚>`，并在数据脚与 3.3V 之间接一个 4.7kΩ 上拉电阻。留空地址时读取第一个发现的设备；接了多个传感器时建议填写地址。在 mock 后端下没有 sysfs 设备，页面会显示读数错误，但不影响其他功能。
 
@@ -235,7 +235,7 @@ SSO 默认关闭；配置后登录页会出现「使用门户单点登录」，�
 - 顶栏「定时任务」进入独立页面：选择引脚、动作（打开/关闭设备）和重复方式（一次性/每天/每周），创建后可暂停、启用或删除。一次性任务使用浏览器本地时间填写，每天/每周任务使用面板所在时区的时间。
 - 服务重启时会自动恢复上次的物理电平，并执行在停机期间到期的一次性任务（包括临时开启的自动关闭）。若某引脚在启动时被其他程序占用，卡片会显示「未接管」，服务日志记录具体原因。
 - 状态栏按设备语义显示已开启数量、设备型号与 GPIO 后端。
-- 首页 dashboard 展示 SoC 温度、CPU/内存/磁盘用量、已启用的传感器读数和当前开启的电子开关；点「刷新」立即重新采样，点卡片上的开关可直接关闭对应设备。
+- 首页 dashboard 展示 SoC 温度、CPU/内存/磁盘用量、已启用的传感器读数和当前开启的电子开关；数据通过 SSE 实时更新，页面显示「实时连接」和最后更新时间。点「刷新」可立即重新采样，点卡片上的开关可直接关闭对应设备。
 - 顶栏「传感器」进入管理页：添加 DS18B20 时选择型号、GPIO 引脚，并可填写系统发现的设备地址；可随时停用、编辑或删除。留空地址表示读取第一个发现的 DS18B20。
 
 **接线前请确认**：
@@ -288,6 +288,8 @@ SSO 参数也支持对应的 `PI_PANEL_SSO_ISSUER`、`PI_PANEL_SSO_CLIENT_ID`、
 | `GET` | `/api/settings` | 系统设置与保护状态：`thermal` 为可编辑配置，`status` 为运行时检测结果 |
 | `PUT` | `/api/settings/thermal` | 修改高温保护，参数 `enabled`、`shutdown_celsius`、`resume_celsius`、`sample_seconds`、`sustained_readings`、`cooldown_minutes`，可只提交部分字段 |
 | `GET` | `/api/system` | 主机名、后端、版本、`board`（型号、修订版本、处理器、内存、制造商、排针数量与完整 `pinout`）、`temperature`（`celsius`、`source`）和 `buses`（I2C / SPI / UART 状态） |
+| `GET` | `/api/dashboard` | 首页完整快照：`system`、`metrics`、`gpios`、`sensors` 与采样时间 `at` |
+| `GET` | `/api/dashboard/stream` | SSE 实时流（需要会话 Cookie）：`event: snapshot`，立即推送一次，此后每 2 秒一次 |
 | `GET` | `/api/metrics` | `cpu_percent`，以及 `memory`、`disk` 的 `total_bytes`、`used_bytes`、`percent`，用于首页资源监控 |
 | `GET` | `/api/sensors` | 支持的型号、系统已发现的 DS18B20 设备，以及已配置传感器的当前读数或错误 |
 | `POST` | `/api/sensors` | 添加传感器，参数 `name`、`type`、`pin`、可选 `address` 与 `enabled` |

@@ -16,6 +16,7 @@ const channel = process.env.PLAYWRIGHT_CHANNEL
 const browser = await chromium.launch(channel ? { channel } : {})
 
 async function login(page) {
+  await page.route('**/api/dashboard/stream', route => route.abort())
   await page.getByLabel('密码').fill(password)
   await page.getByRole('button', { name: '登录' }).click()
   await page.getByText('个引脚已开启').waitFor()

@@ -91,6 +91,10 @@ export function getSystem() {
   return request('/api/system')
 }
 
+export function getDashboard() {
+  return request('/api/dashboard')
+}
+
 export function getSSO() {
   return request('/api/sso')
 }

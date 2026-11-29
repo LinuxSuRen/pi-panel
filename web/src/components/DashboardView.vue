@@ -5,7 +5,9 @@ const props = defineProps({
   system: { type: Object, default: null },
   metrics: { type: Object, default: null },
   gpios: { type: Array, default: () => [] },
-  sensors: { type: Object, default: () => ({}) }
+  sensors: { type: Object, default: () => ({}) },
+  live: { type: Boolean, default: false },
+  lastUpdate: { type: String, default: '' }
 })
 const emit = defineEmits(['toggle', 'navigate', 'refresh'])
 
@@ -22,6 +24,12 @@ const onGPIOs = computed(() => props.gpios.filter(isOn))
 const cpuPercent = computed(() => readPercent(props.metrics && props.metrics.cpu_percent))
 const memory = computed(() => props.metrics && props.metrics.memory)
 const disk = computed(() => props.metrics && props.metrics.disk)
+const updateLabel = computed(() => {
+  if (!props.lastUpdate) return ''
+  const date = new Date(props.lastUpdate)
+  if (Number.isNaN(date.getTime())) return ''
+  return date.toLocaleTimeString('zh-CN', { hour12: false })
+})
 
 function isOn(gpio) {
   return gpio.inverted ? gpio.level === 0 : gpio.level === 1
@@ -64,6 +72,11 @@ function gpioLabel(gpio) {
       <div>
         <h1>面板概览</h1>
         <p class="muted">{{ modelLabel }} · 设备状态一览</p>
+        <p class="dashboard-live" :class="{ 'dashboard-live--on': live }">
+          <span class="live-dot" aria-hidden="true"></span>
+          <span>{{ live ? '实时连接' : '单次加载' }}</span>
+          <span v-if="updateLabel">· {{ updateLabel }} 更新</span>
+        </p>
       </div>
       <button class="btn btn--ghost" type="button" @click="emit('refresh')">刷新</button>
     </section>

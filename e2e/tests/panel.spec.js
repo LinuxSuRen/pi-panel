@@ -6,7 +6,12 @@ test.describe.configure({ mode: 'serial' })
 const initialPassword = () =>
   readFileSync(new URL('../.tmp/initial-admin-password', import.meta.url), 'utf8').trim()
 
-async function loginWith(page, password) {
+async function blockDashboardStream(page) {
+  await page.route('**/api/dashboard/stream', route => route.abort())
+}
+
+async function loginWith(page, password, { blockStream = true } = {}) {
+  if (blockStream) await blockDashboardStream(page)
   await page.getByLabel('密码').fill(password)
   await page.getByRole('button', { name: '登录' }).click()
 }
@@ -28,6 +33,7 @@ test('bootstrap, alias and GPIO level flow', async ({ page }) => {
   const initial = initialPassword()
 
   await page.goto('/')
+  await blockDashboardStream(page)
   await expect(page.getByRole('heading', { name: 'pi-panel' })).toBeVisible()
 
   await page.getByLabel('密码').fill('wrong-password')
@@ -313,6 +319,35 @@ test('system temperature and bus status are displayed when available', async ({ 
   await expect(page.locator('.bus-item', { hasText: 'I2C' })).toContainText('i2c-1')
   await expect(page.locator('.bus-item', { hasText: 'SPI' })).toContainText('待重启')
   await expect(page.locator('.bus-item', { hasText: 'UART' })).toContainText('串口已被内核控制台占用')
+})
+
+test('dashboard updates from the live stream', async ({ page }) => {
+  const event = cpu => `event: snapshot\ndata: ${JSON.stringify({
+    data: {
+      metrics: {
+        cpu_percent: cpu,
+        memory: { total_bytes: 1024, used_bytes: 512, percent: 50 },
+        disk: { total_bytes: 2048, used_bytes: 1024, percent: 50 }
+      },
+      at: new Date().toISOString()
+    }
+  })}\n\n`
+
+  await page.goto('/')
+  await page.route('**/api/dashboard/stream', async route => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'text/event-stream',
+      headers: { 'Cache-Control': 'no-cache' },
+      body: `${event(11.1)}${event(88.8)}retry: 10000\n\n`
+    })
+  })
+  await loginWith(page, 'E2e-Passw0rd!', { blockStream: false })
+  await expectDashboard(page)
+
+  await expect(page.locator('.dashboard-live')).toContainText('实时连接')
+  const cpuCard = page.locator('.metric-card', { hasText: 'CPU 用量' })
+  await expect(cpuCard).toContainText('88.8%')
 })
 
 test('layout does not overflow at 320px', async ({ page }) => {

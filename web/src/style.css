@@ -1711,6 +1711,28 @@ button.header-pin:hover {
   margin: 4px 0 0;
 }
 
+.dashboard-live {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--color-text-3);
+  font-size: 12px;
+}
+
+.dashboard-live .live-dot {
+  background: var(--color-text-3);
+  box-shadow: none;
+}
+
+.dashboard-live--on {
+  color: var(--color-accent);
+}
+
+.dashboard-live--on .live-dot {
+  background: var(--color-accent);
+  box-shadow: 0 0 0 3px var(--color-accent-soft);
+}
+
 .dashboard-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
