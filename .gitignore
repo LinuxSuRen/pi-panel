@@ -1,0 +1,22 @@
+# Runtime data
+/data/
+*.log
+
+# Build output
+/bin/
+/dist/
+/web/node_modules/
+/web/dist/*
+!/web/dist/.gitkeep
+/web/public/logo.svg
+
+# End-to-end test artifacts
+/e2e/node_modules/
+/e2e/.tmp/
+/e2e/test-results/
+/e2e/playwright-report/
+
+# OS and editor noise
+.DS_Store
+.idea/
+.vscode/

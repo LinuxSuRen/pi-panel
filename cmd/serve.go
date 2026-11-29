@@ -1,0 +1,280 @@
+package cmd
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/LinuxSuRen/pi-panel/internal/auth"
+	"github.com/LinuxSuRen/pi-panel/internal/gpio"
+	"github.com/LinuxSuRen/pi-panel/internal/scheduler"
+	"github.com/LinuxSuRen/pi-panel/internal/server"
+	"github.com/LinuxSuRen/pi-panel/internal/sso"
+	"github.com/LinuxSuRen/pi-panel/internal/store"
+	"github.com/LinuxSuRen/pi-panel/internal/system"
+	"github.com/LinuxSuRen/pi-panel/web"
+	"github.com/spf13/cobra"
+)
+
+type serveOptions struct {
+	listen  string
+	dataDir string
+	chip    string
+	backend string
+	debug   bool
+	sso     ssoOptions
+}
+
+type ssoOptions struct {
+	issuer       string
+	clientID     string
+	clientSecret string
+	redirectURL  string
+	allowedGroup string
+	dialAddress  string
+}
+
+func newServeCmd(info BuildInfo) *cobra.Command {
+	opts := &serveOptions{}
+	cmd := &cobra.Command{
+		Use:   "serve",
+		Short: "启动 GPIO 管理面板",
+		Long:  "启动 Web 管理面板。默认监听所有网卡的 8090 端口，首次启动会创建管理员并生成随机密码。",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return runServe(cmd.Context(), info, opts)
+		},
+	}
+	flags := cmd.Flags()
+	flags.StringVar(&opts.listen, "listen", ":8090", "HTTP 监听地址")
+	flags.StringVar(&opts.dataDir, "data-dir", "./data", "数据目录，保存管理员、GPIO 状态和定时任务")
+	flags.StringVar(&opts.chip, "chip", "gpiochip0", "GPIO 字符设备名称")
+	flags.StringVar(&opts.backend, "backend", "auto", "GPIO 后端：auto、native 或 mock")
+	flags.BoolVar(&opts.debug, "debug", false, "输出调试日志")
+	flags.StringVar(&opts.sso.issuer, "sso-issuer", envOrDefault("PI_PANEL_SSO_ISSUER", ""), "home-gate 的 issuer 地址，例如 http://raspberrypi.local")
+	flags.StringVar(&opts.sso.clientID, "sso-client-id", envOrDefault("PI_PANEL_SSO_CLIENT_ID", ""), "OIDC 客户端 ID")
+	flags.StringVar(&opts.sso.clientSecret, "sso-client-secret", envOrDefault("PI_PANEL_SSO_CLIENT_SECRET", ""), "OIDC 客户端密钥，建议用环境变量提供")
+	flags.StringVar(&opts.sso.redirectURL, "sso-redirect-url", envOrDefault("PI_PANEL_SSO_REDIRECT_URL", ""), "OIDC 回调地址，必须与 home-gate 中注册的一致")
+	flags.StringVar(&opts.sso.allowedGroup, "sso-allowed-group", envOrDefault("PI_PANEL_SSO_ALLOWED_GROUP", ""), "仅允许门户中指定分组的用户登录，逗号分隔")
+	flags.StringVar(&opts.sso.dialAddress, "sso-dial", envOrDefault("PI_PANEL_SSO_DIAL", ""), "强制 SSO 服务端请求拨号到 host:port，保持 issuer 的浏览器地址不变")
+	return cmd
+}
+
+func envOrDefault(key, fallback string) string {
+	if value := os.Getenv(key); value != "" {
+		return value
+	}
+	return fallback
+}
+
+func runServe(ctx context.Context, info BuildInfo, opts *serveOptions) error {
+	level := slog.LevelInfo
+	if opts.debug {
+		level = slog.LevelDebug
+	}
+	logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: level}))
+	slog.SetDefault(logger)
+	runCtx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	st, err := store.Open(opts.dataDir)
+	if err != nil {
+		return err
+	}
+	if err := ensureAdmin(st, opts.dataDir); err != nil {
+		return err
+	}
+
+	controller, err := openController(opts.backend, opts.chip)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err := controller.Close(); err != nil {
+			slog.Warn("释放 GPIO 失败", "error", err)
+		}
+	}()
+	if opts.backend == "mock" {
+		slog.Warn("使用 mock 后端，不会操作真实 GPIO")
+	}
+	restorePins(st, controller)
+	tasks := scheduler.Start(runCtx, st, controller)
+	defer tasks.Stop()
+
+	ssoClient, err := configureSSO(runCtx, opts.sso)
+	if err != nil {
+		return err
+	}
+
+	srv, err := server.New(server.Config{
+		Store:        st,
+		GPIO:         controller,
+		Sessions:     auth.NewSessions(server.SessionTTL),
+		SSO:          ssoClient,
+		WebFS:        web.Dist(),
+		PasswordFile: auth.InitialPasswordPath(opts.dataDir),
+		Version:      info.Version,
+		Commit:       info.Commit,
+		Date:         info.Date,
+		Hostname:     system.Hostname(),
+		Model:        system.Model(),
+		StartedAt:    time.Now(),
+	})
+	if err != nil {
+		return err
+	}
+
+	listener, err := net.Listen("tcp", opts.listen)
+	if err != nil {
+		return fmt.Errorf("监听 %s: %w", opts.listen, err)
+	}
+	httpServer := &http.Server{
+		Handler:           srv.Handler(),
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       15 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       60 * time.Second,
+	}
+	serveErr := make(chan error, 1)
+	go func() {
+		serveErr <- httpServer.Serve(listener)
+	}()
+
+	port := 0
+	if addr, ok := listener.Addr().(*net.TCPAddr); ok {
+		port = addr.Port
+	}
+	slog.Info("pi-panel 已启动",
+		"listen", listener.Addr().String(),
+		"url", fmt.Sprintf("http://127.0.0.1:%d", port),
+		"backend", controller.Name(),
+		"data", opts.dataDir,
+	)
+
+	select {
+	case <-runCtx.Done():
+		slog.Info("收到退出信号，正在停止")
+	case err := <-serveErr:
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
+			return err
+		}
+	}
+
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := httpServer.Shutdown(shutdownCtx); err != nil {
+		slog.Warn("优雅停止超时", "error", err)
+		_ = httpServer.Close()
+	}
+	return nil
+}
+
+func configureSSO(ctx context.Context, opts ssoOptions) (*sso.Client, error) {
+	if opts.issuer == "" && opts.clientID == "" && opts.clientSecret == "" &&
+		opts.redirectURL == "" && opts.allowedGroup == "" && opts.dialAddress == "" {
+		return nil, nil
+	}
+	var groups []string
+	for _, group := range strings.Split(opts.allowedGroup, ",") {
+		if trimmed := strings.TrimSpace(group); trimmed != "" {
+			groups = append(groups, trimmed)
+		}
+	}
+	client, err := sso.New(sso.Config{
+		Issuer:        opts.issuer,
+		ClientID:      opts.clientID,
+		ClientSecret:  opts.clientSecret,
+		RedirectURL:   opts.redirectURL,
+		AllowedGroups: groups,
+		DialAddress:   opts.dialAddress,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("配置单点登录: %w", err)
+	}
+	if err := client.Discover(ctx); err != nil {
+		return nil, fmt.Errorf("连接单点登录服务: %w", err)
+	}
+	slog.Info("已启用 home-gate 单点登录", "issuer", opts.issuer, "client_id", opts.clientID)
+	return client, nil
+}
+
+func openController(backend, chip string) (gpio.Controller, error) {
+	switch backend {
+	case "auto", "native":
+		return gpio.OpenNative(chip)
+	case "mock":
+		return gpio.NewMock(), nil
+	default:
+		return nil, fmt.Errorf("未知的 GPIO 后端 %q，可选 auto、native、mock", backend)
+	}
+}
+
+func restorePins(st *store.Store, controller gpio.Controller) {
+	restored := 0
+	for pin, state := range st.Pins() {
+		if !state.Managed {
+			continue
+		}
+		if err := controller.Set(pin, gpio.Level(state.Level)); err != nil {
+			slog.Warn("恢复 GPIO 状态失败", "pin", pin, "level", state.Level, "error", err)
+			continue
+		}
+		restored++
+	}
+	if restored > 0 {
+		slog.Info("已恢复上次的 GPIO 状态", "pins", restored)
+	}
+}
+
+func ensureAdmin(st *store.Store, dataDir string) error {
+	if _, ok := st.Admin(); ok {
+		return nil
+	}
+	password, err := auth.GeneratePassword()
+	if err != nil {
+		return fmt.Errorf("生成初始密码: %w", err)
+	}
+	hash, err := auth.HashPassword(password)
+	if err != nil {
+		return fmt.Errorf("计算密码哈希: %w", err)
+	}
+	if err := st.BootstrapAdmin("admin", hash); err != nil {
+		return err
+	}
+	path, err := auth.WriteInitialPasswordFile(dataDir, password)
+	if err != nil {
+		printAdminBlock("初始管理员已创建", password, auth.InitialPasswordPath(dataDir))
+		return fmt.Errorf("初始管理员已创建，但密码文件写入失败: %w", err)
+	}
+	printAdminBlock("初始管理员已创建", password, path)
+	return nil
+}
+
+func printAdminBlock(title, password, path string) {
+	interactive := stdoutIsTerminal()
+	fmt.Fprintln(os.Stdout, "====================================================")
+	fmt.Fprintln(os.Stdout, " "+title)
+	fmt.Fprintln(os.Stdout, " 账号：admin")
+	if interactive {
+		fmt.Fprintf(os.Stdout, " 密码：%s\n", password)
+	}
+	fmt.Fprintf(os.Stdout, " 密码文件：%s（权限 0600）\n", path)
+	if !interactive {
+		fmt.Fprintf(os.Stdout, " 请通过 SSH 读取：cat %s\n", path)
+	}
+	fmt.Fprintln(os.Stdout, " 登录后请立即修改密码，修改成功后密码文件会自动删除")
+	fmt.Fprintln(os.Stdout, "====================================================")
+}
+
+func stdoutIsTerminal() bool {
+	info, err := os.Stdout.Stat()
+	return err == nil && info.Mode()&os.ModeCharDevice != 0
+}

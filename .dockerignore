@@ -1,0 +1,11 @@
+.git
+.github
+bin
+dist
+e2e
+data
+web/node_modules
+web/public
+docs/screenshots
+*.log
+.DS_Store
