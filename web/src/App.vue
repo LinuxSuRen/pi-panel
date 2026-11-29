@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, ref } from 'vue'
+import { computed, nextTick, onMounted, ref } from 'vue'
 import {
   getGPIOs,
   getMe,
@@ -13,6 +13,7 @@ import { notify } from './toast'
 import LoginView from './components/LoginView.vue'
 import PasswordView from './components/PasswordView.vue'
 import GPIOCard from './components/GPIOCard.vue'
+import BoardView from './components/BoardView.vue'
 import PinSettingsDialog from './components/PinSettingsDialog.vue'
 import TaskView from './components/TaskView.vue'
 import ToastStack from './components/ToastStack.vue'
@@ -44,6 +45,26 @@ const tabs = computed(() => [
   { key: 'all', label: '全部引脚', count: gpios.value.length }
 ])
 const enabledCount = computed(() => gpios.value.filter(isDeviceOn).length)
+const modelLabel = computed(() => {
+  const info = system.value
+  return (info && info.board && info.board.model) || (info && info.model) ||
+    (info && info.hostname) || 'Raspberry Pi'
+})
+const temperature = computed(() => (system.value && system.value.temperature) || null)
+const temperatureLabel = computed(() => {
+  const value = temperature.value && temperature.value.celsius
+  if (typeof value !== 'number' || !Number.isFinite(value)) return ''
+  return `${value.toFixed(1)}°C`
+})
+const temperatureTitle = computed(() => {
+  const source = temperature.value && temperature.value.source
+  return source ? `SoC 温度（${source}）` : 'SoC 温度'
+})
+const gpioRange = computed(() => {
+  if (!gpios.value.length) return 'BCM 编号'
+  const values = gpios.value.map(gpio => gpio.pin)
+  return `GPIO ${Math.min(...values)}–${Math.max(...values)} · BCM 编号`
+})
 const versionLabel = computed(() => {
   const version = system.value && system.value.version
   if (!version || version === 'dev') return 'dev'
@@ -70,6 +91,14 @@ function selectPinTab(tab) {
   } catch {
     // 浏览器禁用本地存储时仍可临时切换
   }
+}
+
+async function focusPin(pin) {
+  view.value = 'panel'
+  selectPinTab('all')
+  await nextTick()
+  const card = document.querySelector(`[data-gpio-pin="${pin}"]`)
+  if (card) card.scrollIntoView({ behavior: 'smooth', block: 'center' })
 }
 
 onMounted(boot)
@@ -294,11 +323,22 @@ function handlePinSaved(updated) {
       </a>
 
       <div v-if="system" class="topbar__meta">
-        <span class="chip">{{ system.model || system.hostname || 'Raspberry Pi' }}</span>
+        <span class="chip" :title="modelLabel">{{ modelLabel }}</span>
+        <span v-if="temperatureLabel" class="chip chip--temp" :title="temperatureTitle">
+          {{ temperatureLabel }}
+        </span>
         <span class="chip chip--mono">{{ versionLabel }}</span>
       </div>
 
       <div class="topbar__actions">
+        <button
+          v-if="view !== 'password'"
+          class="btn btn--ghost"
+          type="button"
+          @click="view = view === 'board' ? 'panel' : 'board'"
+        >
+          {{ view === 'board' ? '返回面板' : 'GPIO 布局' }}
+        </button>
         <button
           v-if="view !== 'password'"
           class="btn btn--ghost"
@@ -336,6 +376,15 @@ function handlePinSaved(updated) {
         @auth-error="handleAuthError"
       />
 
+      <BoardView
+        v-else-if="view === 'board'"
+        :board="(system && system.board) || {}"
+        :temperature="temperature"
+        :buses="(system && system.buses) || {}"
+        :gpios="gpios"
+        @select="focusPin"
+      />
+
       <template v-else>
         <section class="statusbar" aria-label="面板概况">
           <div class="statusbar__summary">
@@ -343,11 +392,15 @@ function handlePinSaved(updated) {
             <span><strong>{{ enabledCount }}</strong> / {{ gpios.length }} 个引脚已开启</span>
           </div>
           <div v-if="system" class="statusbar__system">
-            <span>{{ system.model || system.hostname || 'Raspberry Pi' }}</span>
+            <span>{{ modelLabel }}</span>
             <span class="dot-sep">·</span>
             <span class="mono">{{ system.backend }}</span>
             <span class="dot-sep">·</span>
-            <span>GPIO 2–27 · BCM 编号</span>
+            <span>{{ gpioRange }}</span>
+            <template v-if="temperatureLabel">
+              <span class="dot-sep">·</span>
+              <span class="statusbar__temperature" :title="temperatureTitle">{{ temperatureLabel }}</span>
+            </template>
           </div>
         </section>
 

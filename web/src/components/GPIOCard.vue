@@ -26,6 +26,7 @@ const temporaryLabel = computed(() => {
 <template>
   <article
     class="pin"
+    :data-gpio-pin="gpio.pin"
     :class="{ 'pin--on': deviceOn, 'pin--busy': pending, 'pin--warn': deviceOn && !gpio.managed }"
   >
     <div class="pin__top">

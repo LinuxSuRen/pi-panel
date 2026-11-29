@@ -53,6 +53,11 @@ try {
   await page.screenshot({ path: `${outputDir}/alias-dialog.png` })
   await page.getByRole('button', { name: '取消' }).click()
 
+  await page.getByRole('button', { name: 'GPIO 布局' }).click()
+  await page.locator('.board-page h1').waitFor()
+  await page.screenshot({ path: `${outputDir}/board.png`, fullPage: true })
+  await page.getByRole('button', { name: '返回面板' }).click()
+
   await page.getByRole('button', { name: '定时任务' }).click()
   await page.getByRole('heading', { name: '新建定时任务' }).waitFor()
   await page.screenshot({ path: `${outputDir}/tasks.png`, fullPage: true })

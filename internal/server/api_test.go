@@ -12,8 +12,10 @@ import (
 	"time"
 
 	"github.com/LinuxSuRen/pi-panel/internal/auth"
+	"github.com/LinuxSuRen/pi-panel/internal/board"
 	"github.com/LinuxSuRen/pi-panel/internal/gpio"
 	"github.com/LinuxSuRen/pi-panel/internal/store"
+	"github.com/LinuxSuRen/pi-panel/internal/system"
 )
 
 const (
@@ -48,6 +50,10 @@ func newTestEnv(t *testing.T) *testEnv {
 		t.Fatal(err)
 	}
 	mock := gpio.NewMock()
+	boardInfo, ok := board.ParseRevision("a02082")
+	if !ok {
+		t.Fatal("test board revision should be recognized")
+	}
 	srv, err := New(Config{
 		Store:        st,
 		GPIO:         mock,
@@ -56,7 +62,18 @@ func newTestEnv(t *testing.T) *testEnv {
 		Version:      "v0.0.0-test",
 		Hostname:     "pi-test",
 		Model:        "Raspberry Pi 2 Model B",
-		StartedAt:    time.Now(),
+		Board:        boardInfo,
+		Temperature: func() *system.Temperature {
+			return &system.Temperature{Celsius: 42.8, Source: "thermal_zone0"}
+		},
+		Buses: func() system.Buses {
+			return system.Buses{
+				I2C:  system.BusStatus{Enabled: true, Devices: []string{"i2c-1"}},
+				SPI:  system.BusStatus{Devices: []string{}, Config: []string{"dtparam=spi=on"}},
+				UART: system.BusStatus{Enabled: true, Devices: []string{"serial0 → ttyAMA0"}},
+			}
+		},
+		StartedAt: time.Now(),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -325,7 +342,7 @@ func TestSystemEndpoint(t *testing.T) {
 	if status != http.StatusOK {
 		t.Fatalf("system = %d %s", status, body)
 	}
-	for _, want := range []string{"pi-test", "Raspberry Pi 2 Model B", "mock", "v0.0.0-test"} {
+	for _, want := range []string{"pi-test", "Raspberry Pi 3 Model B Rev 1.2", "mock", "v0.0.0-test"} {
 		if !bytes.Contains(body, []byte(want)) {
 			t.Errorf("system response missing %q: %s", want, body)
 		}

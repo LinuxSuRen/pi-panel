@@ -23,6 +23,7 @@ import (
 	"github.com/LinuxSuRen/pi-panel/internal/gpio"
 	"github.com/LinuxSuRen/pi-panel/internal/sso"
 	"github.com/LinuxSuRen/pi-panel/internal/store"
+	"github.com/LinuxSuRen/pi-panel/internal/system"
 	"github.com/LinuxSuRen/pi-panel/internal/task"
 )
 
@@ -47,6 +48,9 @@ type Config struct {
 	Date         string
 	Hostname     string
 	Model        string
+	Board        board.Info
+	Temperature  func() *system.Temperature
+	Buses        func() system.Buses
 	StartedAt    time.Time
 }
 
@@ -71,6 +75,12 @@ func New(cfg Config) (*Server, error) {
 	}
 	if cfg.StartedAt.IsZero() {
 		cfg.StartedAt = time.Now()
+	}
+	if cfg.Temperature == nil {
+		cfg.Temperature = system.ReadTemperature
+	}
+	if cfg.Buses == nil {
+		cfg.Buses = system.DetectBuses
 	}
 	s := &Server{
 		cfg:     cfg,
@@ -334,15 +344,22 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleSystem(w http.ResponseWriter, _ *http.Request) {
+	model := s.cfg.Board.Model
+	if model == "" {
+		model = s.cfg.Model
+	}
 	writeData(w, http.StatusOK, map[string]any{
 		"hostname":    s.cfg.Hostname,
-		"model":       s.cfg.Model,
+		"model":       model,
 		"backend":     s.cfg.GPIO.Name(),
 		"version":     s.cfg.Version,
 		"commit":      s.cfg.Commit,
 		"build_date":  s.cfg.Date,
 		"started_at":  s.cfg.StartedAt.Format(time.RFC3339),
 		"sso_enabled": s.cfg.SSO != nil,
+		"board":       s.cfg.Board,
+		"temperature": s.cfg.Temperature(),
+		"buses":       s.cfg.Buses(),
 	})
 }
 
