@@ -33,6 +33,10 @@ type testEnv struct {
 }
 
 func newTestEnv(t *testing.T) *testEnv {
+	return newTestEnvWithOneWire(t, noopOneWire{})
+}
+
+func newTestEnvWithOneWire(t *testing.T, oneWire OneWireManager) *testEnv {
 	t.Helper()
 	dir := t.TempDir()
 	st, err := store.Open(dir)
@@ -82,6 +86,7 @@ func newTestEnv(t *testing.T) *testEnv {
 			}
 		},
 		Sensors:   &fakeSensorReader{devices: []sensor.Device{{Address: "28-0316a4b1c2d3", Celsius: 23.5}}},
+		OneWire:   oneWire,
 		StartedAt: time.Now(),
 	})
 	if err != nil {

@@ -1030,6 +1030,24 @@ code,
   font-size: 12px;
 }
 
+.onewire-notice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 8px;
+  margin-bottom: 14px;
+  padding: 12px 14px;
+  border: 1px solid var(--color-warning, #d89a3c);
+  border-radius: var(--radius-sm);
+  background: rgba(216, 154, 60, 0.1);
+  color: var(--color-text-2);
+  font-size: 12px;
+}
+
+.onewire-notice strong {
+  color: var(--color-warning, #d89a3c);
+}
+
 .panel-card {
   padding: 20px;
   border: 1px solid var(--color-border);

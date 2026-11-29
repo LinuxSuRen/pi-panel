@@ -18,11 +18,13 @@ import (
 	"github.com/LinuxSuRen/pi-panel/internal/board"
 	"github.com/LinuxSuRen/pi-panel/internal/gpio"
 	"github.com/LinuxSuRen/pi-panel/internal/scheduler"
+	"github.com/LinuxSuRen/pi-panel/internal/sensor"
 	"github.com/LinuxSuRen/pi-panel/internal/server"
 	"github.com/LinuxSuRen/pi-panel/internal/sso"
 	"github.com/LinuxSuRen/pi-panel/internal/store"
 	"github.com/LinuxSuRen/pi-panel/internal/system"
 	"github.com/LinuxSuRen/pi-panel/internal/thermal"
+	"github.com/LinuxSuRen/pi-panel/internal/w1"
 	"github.com/LinuxSuRen/pi-panel/web"
 	"github.com/spf13/cobra"
 )
@@ -134,6 +136,15 @@ func runServe(ctx context.Context, info BuildInfo, opts *serveOptions) error {
 		return err
 	}
 
+	// Only real hardware configures the boot overlay. The mock backend leaves
+	// a nil manager so developer machines never touch /boot.
+	var oneWire server.OneWireManager
+	if opts.backend != "mock" {
+		manager := &w1.Manager{}
+		syncOneWire(manager, st)
+		oneWire = manager
+	}
+
 	srv, err := server.New(server.Config{
 		Store:         st,
 		GPIO:          controller,
@@ -148,6 +159,7 @@ func runServe(ctx context.Context, info BuildInfo, opts *serveOptions) error {
 		Model:         system.Model(),
 		Board:         board.Detect(),
 		ThermalStatus: thermalMonitorStatus(thermalMonitor),
+		OneWire:       oneWire,
 		StartedAt:     time.Now(),
 	})
 	if err != nil {
@@ -204,6 +216,24 @@ func thermalMonitorStatus(monitor *thermal.Monitor) func() thermal.Status {
 		return nil
 	}
 	return monitor.Status
+}
+
+// syncOneWire applies the boot overlay for sensors saved before this feature
+// existed, so a restart also fixes an already configured DS18B20.
+func syncOneWire(manager *w1.Manager, st *store.Store) {
+	for _, value := range st.Sensors() {
+		if !value.Enabled || value.Type != sensor.TypeDS18B20 {
+			continue
+		}
+		info := manager.Enable(value.Pin)
+		if info.Error != "" {
+			slog.Warn("自动配置 1-Wire 失败，请检查运行权限", "pin", value.Pin, "error", info.Error)
+		} else if info.RebootRequired {
+			slog.Info("1-Wire 已写入启动配置，重启后生效",
+				"pin", value.Pin, "config", info.ConfigPath, "backup", info.BackupPath)
+		}
+		return
+	}
 }
 
 func shutdownSystem(ctx context.Context, celsius float64) error {

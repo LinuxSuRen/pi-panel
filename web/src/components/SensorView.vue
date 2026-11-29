@@ -25,6 +25,7 @@ const form = reactive({
 const sensors = computed(() => props.payload.sensors || [])
 const types = computed(() => props.payload.types || [])
 const discovered = computed(() => props.payload.discovered || [])
+const oneWire = computed(() => props.payload.one_wire || {})
 
 function handleError(error) {
   emit('auth-error', error)
@@ -110,12 +111,17 @@ async function save() {
       address: form.address.trim(),
       enabled: form.enabled
     }
-    if (editing.value) {
-      await updateSensor(editing.value.id, payload)
-      notify('传感器已更新')
+    const wasEditing = Boolean(editing.value)
+    const result = wasEditing
+      ? await updateSensor(editing.value.id, payload)
+      : await createSensor(payload)
+    const state = result && result.one_wire
+    if (state && state.error) {
+      notify(`传感器已保存，但自动配置 1-Wire 失败：${state.error}`, 'error')
+    } else if (state && state.reboot_required) {
+      notify(`已自动启用 GPIO ${state.pin} 的 1-Wire，重启树莓派后生效`)
     } else {
-      await createSensor(payload)
-      notify('传感器已添加')
+      notify(wasEditing ? '传感器已更新' : '传感器已添加')
     }
     closeDialog()
     emit('reload')
@@ -170,8 +176,17 @@ async function remove(item) {
         <button class="btn btn--primary btn--sm" type="button" @click="openCreate">添加传感器</button>
       </div>
 
+      <div v-if="oneWire.reboot_required" class="onewire-notice" role="status">
+        <strong>需要重启树莓派</strong>
+        <span>
+          已自动写入 <code>dtoverlay=w1-gpio,gpiopin={{ oneWire.pin }}</code>
+          <template v-if="oneWire.config_path"> 到 <code>{{ oneWire.config_path }}</code></template>。
+          重启后 DS18B20 才能读数。
+        </span>
+      </div>
+
       <div v-if="!sensors.length" class="dashboard-empty">
-        <p>还没有配置传感器。DS18B20 需要在系统中启用 1-Wire（w1-gpio）后才能读数。</p>
+        <p>还没有配置传感器。添加 DS18B20 时会自动启用 1-Wire（w1-gpio），重启后即可读数。</p>
       </div>
       <div v-else class="sensor-list">
         <article v-for="item in sensors" :key="item.id" class="sensor-row">
@@ -212,9 +227,10 @@ async function remove(item) {
     </section>
 
     <p class="settings-hint">
-      面板只读取 <code>/sys/bus/w1/devices/28-*/w1_slave</code>，不会修改 <code>/boot/config.txt</code>。
-      请先在 Raspberry Pi OS 启用 <code>dtoverlay=w1-gpio,gpiopin=&lt;你的引脚&gt;</code>，
-      并在数据脚与 3.3V 之间接一个 4.7kΩ 上拉电阻。若系统已发现多个 DS18B20，建议填写 28 开头的设备地址。
+      添加或编辑 DS18B20 时，面板会自动把 <code>dtoverlay=w1-gpio,gpiopin=&lt;你的引脚&gt;</code>
+      写入启动配置（先备份原文件），重启后生效；这需要面板服务有写 <code>/boot/firmware/config.txt</code> 的权限。
+      面板只从 <code>/sys/bus/w1/devices/28-*/w1_slave</code> 读取温度，数据脚与 3.3V 之间仍需接 4.7kΩ 上拉电阻。
+      若系统已发现多个 DS18B20，建议填写 28 开头的设备地址。
     </p>
 
     <p v-if="discovered.length" class="settings-hint">

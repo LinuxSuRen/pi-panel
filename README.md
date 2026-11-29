@@ -32,7 +32,7 @@ pi-panel 是一个**单二进制**的树莓派设备管理面板。Go 后端直�
 | 能力 | 说明 |
 |---|---|
 | 首页总览 | 登录后默认进入 dashboard，集中展示 SoC 温度、CPU/内存/磁盘用量、传感器读数与已开启的电子开关；通过 SSE 每 2 秒推送实时数据，可直接从首页切换设备 |
-| 读数传感器 | 管理 DS18B20（1-Wire）传感器：名称、型号、GPIO 引脚与可选设备地址；读取 sysfs `t=` 值并校验 CRC，支持启用、停用、修改与删除 |
+| 读数传感器 | 管理 DS18B20（1-Wire）传感器：名称、型号、GPIO 引脚与可选设备地址；添加/编辑时自动写入 1-Wire 启动配置并备份，读取 sysfs `t=` 值并校验 CRC，支持启用、停用、修改与删除 |
 | 资源监控 | 读取 `/proc/stat`、`/proc/meminfo` 与根文件系统 `statfs`，展示 CPU、内存、磁盘百分比及容量；短缓存避免频繁采样 |
 | 硬件识别 | 从设备树与 `/proc/cpuinfo` 解析型号、修订版本、处理器、内存和制造商，自动适配 26-pin / 40-pin 排针 |
 | 设备温度 | 读取 Linux thermal sysfs 的 SoC 温度，在顶栏、状态栏和引脚布局页展示；无传感器时自动隐藏 |
@@ -65,7 +65,7 @@ pi-panel 是一个**单二进制**的树莓派设备管理面板。Go 后端直�
 
 **首页总览与资源监控**：登录后默认进入 dashboard，把设备温度、CPU、内存、磁盘、传感器读数和电子开关放在同一页。页面通过 `EventSource` 订阅 `/api/dashboard/stream`，服务端连接后立即推送一次快照，此后每 2 秒推送一次；断线会自动重连，浏览器不支持 EventSource 时回退到定时请求 `/api/dashboard`。CPU 用量由两次 `/proc/stat` 快照计算（包含 iowait）；内存优先使用 `MemAvailable`，否则回退到 `MemFree + Buffers + Cached`；磁盘使用根文件系统的 `statfs`。采样结果缓存 2 秒，避免刷新页面时反复读取。数据不可用时显示「不可用」，不会让整页加载失败。
 
-**读数传感器**：「传感器」页可添加、编辑、删除 DS18B20，并配置 GPIO 引脚与可选的 `28-xxxxxxxxxxxx` 设备地址。面板只读取 `/sys/bus/w1/devices/28-*/w1_slave`，校验 CRC 后把 `t=` 的毫摄氏度转换为一位小数；不会修改 `/boot/config.txt`。使用前需在 Raspberry Pi OS 启用 `dtoverlay=w1-gpio,gpiopin=<你的引脚>`，并在数据脚与 3.3V 之间接一个 4.7kΩ 上拉电阻。留空地址时读取第一个发现的设备；接了多个传感器时建议填写地址。在 mock 后端下没有 sysfs 设备，页面会显示读数错误，但不影响其他功能。
+**读数传感器**：「传感器」页可添加、编辑、删除 DS18B20，并配置 GPIO 引脚与可选的 `28-xxxxxxxxxxxx` 设备地址。添加或编辑传感器时，面板会自动把 `dtoverlay=w1-gpio,gpiopin=<你的引脚>` 写入 `/boot/firmware/config.txt`（不存在时回退到 `/boot/config.txt`），写入前按时间戳备份原文件，并替换已有的 `w1-gpio` 行；**需要重启树莓派后才会生效**，页面会持续显示重启提示。服务启动时也会按已保存的传感器同步一次配置，因此早期添加的传感器在升级后同样会被配置。写入需要面板服务有 root 权限（或对该配置文件的写权限）；没有权限时传感器仍会保存，页面提示手动配置的方法。面板只从 `/sys/bus/w1/devices/28-*/w1_slave` 读取温度，校验 CRC 后把 `t=` 的毫摄氏度转换为一位小数；数据脚与 3.3V 之间仍需接一个 4.7kΩ 上拉电阻。留空地址时读取第一个发现的设备；接了多个传感器时建议填写地址。在 mock 后端下不会修改启动配置，也没有 sysfs 设备，页面会显示读数错误，但不影响其他功能。
 
 ![系统设置页面](docs/screenshots/settings.png)
 
@@ -76,7 +76,7 @@ pi-panel 是一个**单二进制**的树莓派设备管理面板。Go 后端直�
 - **已验证**：Raspberry Pi 2 Model B Rev 1.1（BCM2836，armv7），Raspbian GNU/Linux 13，kernel 6.18，`/dev/gpiochip0`
 - 其他 40-pin 树莓派型号会根据修订版本自动识别；26-pin 老款板卡按实际引脚表展示，但未逐一实测
 - Linux 内核需要 GPIO 字符设备（`/dev/gpiochip0`）；Raspberry Pi OS 默认具备
-- 运行用户需要在 `gpio` 组中；Raspberry Pi OS 的 `pi` 用户默认已加入，无需 root
+- 运行用户需要在 `gpio` 组中；Raspberry Pi OS 的 `pi` 用户默认已加入。仅 GPIO 控制无需 root；若希望添加 DS18B20 时自动写入 1-Wire 启动配置，服务需要能写 `/boot/firmware/config.txt`（例如以 root 运行）
 - 发布包为 `linux/armv7`，适用于 32 位 Raspberry Pi OS；64 位系统请使用 `arm64` 包
 
 ### 高温保护的关机权限
@@ -92,6 +92,46 @@ sudo visudo -cf /etc/sudoers.d/pi-panel
 ```
 
 如果不需要自动关机，可在「系统设置」页关闭保护；关闭后只显示温度，不会执行关机命令。
+
+### 自动配置 DS18B20 的权限
+
+添加或编辑 DS18B20 时，面板会写入 `/boot/firmware/config.txt`。普通用户没有该文件的写权限，因此建议把服务改为 root 运行（同时也能直接使用 `/sbin/shutdown`，不再需要上面的 sudoers 规则）。以现有的 user 服务为例，迁移到系统服务：
+
+```bash
+# 保存 SSO 配置，避免迁移后丢失单点登录
+sudo install -d -m 0700 /etc/pi-panel
+sed -e '/^\[Service\]/d' -e 's/^Environment=//' \
+  /home/pi/.config/systemd/user/pi-panel.service.d/sso.conf \
+  | sudo tee /etc/pi-panel/sso.env >/dev/null
+sudo chmod 0600 /etc/pi-panel/sso.env
+sudo chown root:root /etc/pi-panel/sso.env
+
+sudo tee /etc/systemd/system/pi-panel.service >/dev/null <<'EOF'
+[Unit]
+Description=Raspberry Pi device management panel
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/home/pi
+EnvironmentFile=-/etc/pi-panel/sso.env
+ExecStart=/home/pi/pi-panel/pi-panel serve --listen 0.0.0.0:18090 --data-dir /home/pi/.local/share/pi-panel
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+XDG_RUNTIME_DIR=/run/user/1000 systemctl --user disable --now pi-panel.service || true
+sudo systemctl daemon-reload
+sudo systemctl enable --now pi-panel.service
+sudo systemctl status pi-panel.service --no-pager
+```
+
+迁移后仍需**重启一次树莓派**才能让 1-Wire overlay 生效；以后在页面里添加或修改 DS18B20 会自动写入配置并再次提示重启。若不想让面板以 root 运行，可保持普通用户服务，按页面提示手动添加 `dtoverlay=w1-gpio,gpiopin=<引脚>`。
 
 ## 安装
 
@@ -291,9 +331,9 @@ SSO 参数也支持对应的 `PI_PANEL_SSO_ISSUER`、`PI_PANEL_SSO_CLIENT_ID`、
 | `GET` | `/api/dashboard` | 首页完整快照：`system`、`metrics`、`gpios`、`sensors` 与采样时间 `at` |
 | `GET` | `/api/dashboard/stream` | SSE 实时流（需要会话 Cookie）：`event: snapshot`，立即推送一次，此后每 2 秒一次 |
 | `GET` | `/api/metrics` | `cpu_percent`，以及 `memory`、`disk` 的 `total_bytes`、`used_bytes`、`percent`，用于首页资源监控 |
-| `GET` | `/api/sensors` | 支持的型号、系统已发现的 DS18B20 设备，以及已配置传感器的当前读数或错误 |
-| `POST` | `/api/sensors` | 添加传感器，参数 `name`、`type`、`pin`、可选 `address` 与 `enabled` |
-| `PUT` | `/api/sensors/{id}` | 部分修改传感器，可提交 `name`、`type`、`pin`、`address`、`enabled` |
+| `GET` | `/api/sensors` | 支持的型号、系统已发现的 DS18B20 设备、已配置传感器的当前读数或错误，以及 `one_wire` 启动配置状态（`configured`、`pin`、`active`、`reboot_required`） |
+| `POST` | `/api/sensors` | 添加传感器，参数 `name`、`type`、`pin`、可选 `address` 与 `enabled`；响应中的 `one_wire` 说明是否写入配置及是否需要重启 |
+| `PUT` | `/api/sensors/{id}` | 部分修改传感器，可提交 `name`、`type`、`pin`、`address`、`enabled`；修改引脚时会同步 1-Wire 启动配置 |
 | `DELETE` | `/api/sensors/{id}` | 删除传感器 |
 | `GET` | `/api/gpios` | 全部引脚、别名、当前电平与 `inverted` 语义 |
 | `PUT` | `/api/gpios/{pin}` | 设置引脚配置，参数 `alias`（空字符串表示清除）和/或 `inverted`（布尔值） |

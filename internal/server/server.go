@@ -29,6 +29,7 @@ import (
 	"github.com/LinuxSuRen/pi-panel/internal/system"
 	"github.com/LinuxSuRen/pi-panel/internal/task"
 	"github.com/LinuxSuRen/pi-panel/internal/thermal"
+	"github.com/LinuxSuRen/pi-panel/internal/w1"
 )
 
 const (
@@ -60,6 +61,7 @@ type Config struct {
 	Metrics       func() system.Metrics
 	ThermalStatus func() thermal.Status
 	Sensors       SensorReader
+	OneWire       OneWireManager
 	StartedAt     time.Time
 }
 
@@ -68,6 +70,18 @@ type SensorReader interface {
 	Read(sensor.Config) (*sensor.Reading, error)
 	Discover() []sensor.Device
 }
+
+// OneWireManager keeps the DS18B20 boot overlay in sync with sensor edits.
+type OneWireManager interface {
+	Enable(pin int) w1.Info
+	Status() w1.Info
+}
+
+// noopOneWire is used by mock/testing environments that must not touch /boot.
+type noopOneWire struct{}
+
+func (noopOneWire) Enable(int) w1.Info { return w1.Info{} }
+func (noopOneWire) Status() w1.Info    { return w1.Info{} }
 
 // Server serves the panel API and UI.
 type Server struct {
@@ -102,6 +116,9 @@ func New(cfg Config) (*Server, error) {
 	}
 	if cfg.Sensors == nil {
 		cfg.Sensors = sensor.NewReader("")
+	}
+	if cfg.OneWire == nil {
+		cfg.OneWire = noopOneWire{}
 	}
 	s := &Server{
 		cfg:     cfg,
@@ -509,6 +526,8 @@ type sensorView struct {
 	Enabled bool            `json:"enabled"`
 	Reading *sensor.Reading `json:"reading,omitempty"`
 	Error   string          `json:"error,omitempty"`
+	// OneWire is only set by add/edit responses so the UI can prompt a reboot.
+	OneWire *w1.Info `json:"one_wire,omitempty"`
 }
 
 func (s *Server) sensorView(value sensor.Config) sensorView {
@@ -542,6 +561,7 @@ func (s *Server) sensorData() map[string]any {
 		"types":      sensor.SupportedTypes(),
 		"sensors":    views,
 		"discovered": s.cfg.Sensors.Discover(),
+		"one_wire":   s.cfg.OneWire.Status(),
 	}
 }
 
@@ -578,7 +598,19 @@ func (s *Server) handleCreateSensor(w http.ResponseWriter, r *http.Request) {
 		writeSensorError(w, err)
 		return
 	}
-	writeData(w, http.StatusOK, s.sensorView(stored))
+	view := s.sensorView(stored)
+	s.applyOneWire(&view, stored)
+	writeData(w, http.StatusOK, view)
+}
+
+// applyOneWire configures the boot overlay for an enabled DS18B20. A failure
+// is reported in the response instead of rejecting the saved sensor.
+func (s *Server) applyOneWire(view *sensorView, value sensor.Config) {
+	if !value.Enabled || value.Type != sensor.TypeDS18B20 {
+		return
+	}
+	info := s.cfg.OneWire.Enable(value.Pin)
+	view.OneWire = &info
 }
 
 func (s *Server) handleUpdateSensor(w http.ResponseWriter, r *http.Request) {
@@ -591,7 +623,9 @@ func (s *Server) handleUpdateSensor(w http.ResponseWriter, r *http.Request) {
 		writeSensorError(w, err)
 		return
 	}
-	writeData(w, http.StatusOK, s.sensorView(stored))
+	view := s.sensorView(stored)
+	s.applyOneWire(&view, stored)
+	writeData(w, http.StatusOK, view)
 }
 
 func (s *Server) handleDeleteSensor(w http.ResponseWriter, r *http.Request) {
