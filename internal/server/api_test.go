@@ -1,0 +1,265 @@
+package server
+
+import (
+	"bytes"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/cookiejar"
+	"net/http/httptest"
+	"os"
+	"testing"
+	"time"
+
+	"github.com/LinuxSuRen/pi-panel/internal/auth"
+	"github.com/LinuxSuRen/pi-panel/internal/gpio"
+	"github.com/LinuxSuRen/pi-panel/internal/store"
+)
+
+const (
+	initialPassword = "initial-password-123"
+	changedPassword = "changed-password-456"
+)
+
+type testEnv struct {
+	store  *store.Store
+	mock   *gpio.Mock
+	server *httptest.Server
+	client *http.Client
+	pwFile string
+}
+
+func newTestEnv(t *testing.T) *testEnv {
+	t.Helper()
+	dir := t.TempDir()
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hash, err := auth.HashPassword(initialPassword)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.BootstrapAdmin("admin", hash); err != nil {
+		t.Fatal(err)
+	}
+	pwFile, err := auth.WriteInitialPasswordFile(dir, initialPassword)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mock := gpio.NewMock()
+	srv, err := New(Config{
+		Store:        st,
+		GPIO:         mock,
+		Sessions:     auth.NewSessions(time.Hour),
+		PasswordFile: pwFile,
+		Version:      "v0.0.0-test",
+		Hostname:     "pi-test",
+		Model:        "Raspberry Pi 2 Model B",
+		StartedAt:    time.Now(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(ts.Close)
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &testEnv{
+		store:  st,
+		mock:   mock,
+		server: ts,
+		client: &http.Client{Jar: jar},
+		pwFile: pwFile,
+	}
+}
+
+func (e *testEnv) do(t *testing.T, method, path string, body any) (int, []byte) {
+	t.Helper()
+	var reader io.Reader
+	if body != nil {
+		raw, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reader = bytes.NewReader(raw)
+	}
+	req, err := http.NewRequest(method, e.server.URL+path, reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := e.client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return resp.StatusCode, raw
+}
+
+func (e *testEnv) login(t *testing.T, password string) int {
+	t.Helper()
+	status, _ := e.do(t, http.MethodPost, "/api/login", map[string]string{
+		"username": "admin",
+		"password": password,
+	})
+	return status
+}
+
+func TestHealthIsPublic(t *testing.T) {
+	env := newTestEnv(t)
+	status, body := env.do(t, http.MethodGet, "/api/health", nil)
+	if status != http.StatusOK || !bytes.Contains(body, []byte(`"ok"`)) {
+		t.Fatalf("health = %d %s", status, body)
+	}
+}
+
+func TestAuthenticationFlow(t *testing.T) {
+	env := newTestEnv(t)
+	if status, body := env.do(t, http.MethodGet, "/api/gpios", nil); status != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated gpios = %d %s", status, body)
+	}
+	if status := env.login(t, "wrong-password"); status != http.StatusUnauthorized {
+		t.Fatalf("wrong login = %d", status)
+	}
+	if status := env.login(t, initialPassword); status != http.StatusOK {
+		t.Fatalf("login = %d", status)
+	}
+	status, body := env.do(t, http.MethodGet, "/api/me", nil)
+	if status != http.StatusOK || !bytes.Contains(body, []byte(`"must_change_password":true`)) {
+		t.Fatalf("me = %d %s", status, body)
+	}
+	if status, body := env.do(t, http.MethodGet, "/api/gpios", nil); status != http.StatusForbidden || !bytes.Contains(body, []byte("password_change_required")) {
+		t.Fatalf("gpios before password change = %d %s", status, body)
+	}
+	if status, body := env.do(t, http.MethodPut, "/api/password", map[string]string{
+		"current_password": "wrong",
+		"new_password":     changedPassword,
+	}); status != http.StatusBadRequest || !bytes.Contains(body, []byte("invalid_credentials")) {
+		t.Fatalf("change with wrong current = %d %s", status, body)
+	}
+	if status, body := env.do(t, http.MethodPut, "/api/password", map[string]string{
+		"current_password": initialPassword,
+		"new_password":     changedPassword,
+	}); status != http.StatusOK {
+		t.Fatalf("change password = %d %s", status, body)
+	}
+	if _, err := os.Stat(env.pwFile); !os.IsNotExist(err) {
+		t.Fatalf("initial password file still exists: %v", err)
+	}
+	if status, body := env.do(t, http.MethodGet, "/api/gpios", nil); status != http.StatusOK {
+		t.Fatalf("gpios after password change = %d %s", status, body)
+	}
+	if status := env.login(t, initialPassword); status != http.StatusUnauthorized {
+		t.Fatalf("old password still works: %d", status)
+	}
+	if status := env.login(t, changedPassword); status != http.StatusOK {
+		t.Fatalf("new password login = %d", status)
+	}
+}
+
+func TestGPIOAliasAndLevel(t *testing.T) {
+	env := newTestEnv(t)
+	env.login(t, initialPassword)
+	env.do(t, http.MethodPut, "/api/password", map[string]string{
+		"current_password": initialPassword,
+		"new_password":     changedPassword,
+	})
+
+	status, body := env.do(t, http.MethodGet, "/api/gpios", nil)
+	if status != http.StatusOK {
+		t.Fatalf("list gpios = %d %s", status, body)
+	}
+	var listed struct {
+		Data []gpioView `json:"data"`
+	}
+	if err := json.Unmarshal(body, &listed); err != nil {
+		t.Fatal(err)
+	}
+	if len(listed.Data) != 26 {
+		t.Fatalf("got %d pins, want 26", len(listed.Data))
+	}
+
+	status, body = env.do(t, http.MethodPut, "/api/gpios/17", map[string]string{"alias": "摄像头开关"})
+	if status != http.StatusOK || !bytes.Contains(body, []byte("摄像头开关")) {
+		t.Fatalf("set alias = %d %s", status, body)
+	}
+	if status, body = env.do(t, http.MethodPut, "/api/gpios/18", map[string]string{"alias": "摄像头开关"}); status != http.StatusConflict || !bytes.Contains(body, []byte("alias_conflict")) {
+		t.Fatalf("duplicate alias = %d %s", status, body)
+	}
+	if status, body = env.do(t, http.MethodPut, "/api/gpios/17/level", map[string]int{"level": 1}); status != http.StatusOK || !bytes.Contains(body, []byte(`"level":1`)) {
+		t.Fatalf("set level = %d %s", status, body)
+	}
+	if level, managed, _ := env.mock.Get(17); level != gpio.High || !managed {
+		t.Fatalf("mock level = %d managed=%v", level, managed)
+	}
+	state, ok := env.store.Pin(17)
+	if !ok || !state.Managed || state.Level != 1 || state.Alias != "摄像头开关" {
+		t.Fatalf("stored state = %+v", state)
+	}
+	if status, body = env.do(t, http.MethodPut, "/api/gpios/17/level", map[string]int{"level": 2}); status != http.StatusBadRequest {
+		t.Fatalf("invalid level = %d %s", status, body)
+	}
+	if status, body = env.do(t, http.MethodPut, "/api/gpios/99/level", map[string]int{"level": 1}); status != http.StatusBadRequest || !bytes.Contains(body, []byte("pin_invalid")) {
+		t.Fatalf("invalid pin = %d %s", status, body)
+	}
+	if status, body = env.do(t, http.MethodPut, "/api/gpios/17", map[string]string{"alias": ""}); status != http.StatusOK {
+		t.Fatalf("clear alias = %d %s", status, body)
+	}
+	if _, ok := env.store.Pin(17); !ok {
+		t.Fatal("managed pin disappeared after clearing alias")
+	}
+}
+
+func TestCrossOriginWriteRejected(t *testing.T) {
+	env := newTestEnv(t)
+	env.login(t, initialPassword)
+	env.do(t, http.MethodPut, "/api/password", map[string]string{
+		"current_password": initialPassword,
+		"new_password":     changedPassword,
+	})
+	raw, _ := json.Marshal(map[string]int{"level": 1})
+	req, err := http.NewRequest(http.MethodPut, env.server.URL+"/api/gpios/17/level", bytes.NewReader(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Origin", "https://evil.example")
+	resp, err := env.client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("cross-origin write = %d", resp.StatusCode)
+	}
+	if _, managed, _ := env.mock.Get(17); managed {
+		t.Fatal("cross-origin write reached the GPIO controller")
+	}
+}
+
+func TestSystemEndpoint(t *testing.T) {
+	env := newTestEnv(t)
+	env.login(t, initialPassword)
+	env.do(t, http.MethodPut, "/api/password", map[string]string{
+		"current_password": initialPassword,
+		"new_password":     changedPassword,
+	})
+	status, body := env.do(t, http.MethodGet, "/api/system", nil)
+	if status != http.StatusOK {
+		t.Fatalf("system = %d %s", status, body)
+	}
+	for _, want := range []string{"pi-test", "Raspberry Pi 2 Model B", "mock", "v0.0.0-test"} {
+		if !bytes.Contains(body, []byte(want)) {
+			t.Errorf("system response missing %q: %s", want, body)
+		}
+	}
+}

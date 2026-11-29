@@ -1,0 +1,23 @@
+[Unit]
+Description=pi-panel Raspberry Pi GPIO management panel
+Documentation=https://github.com/LinuxSuRen/pi-panel
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=pi
+Group=gpio
+ExecStart=/usr/local/bin/pi-panel serve --listen 0.0.0.0:8090 --data-dir /var/lib/pi-panel
+StateDirectory=pi-panel
+StateDirectoryMode=0700
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=full
+ReadWritePaths=/var/lib/pi-panel
+
+[Install]
+WantedBy=multi-user.target
