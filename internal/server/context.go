@@ -1,11 +1,20 @@
 package server
 
-import "context"
+import (
+	"context"
+
+	"github.com/LinuxSuRen/pi-panel/internal/auth"
+)
 
 type contextKey int
 
-const userContextKey contextKey = iota
+const identityContextKey contextKey = iota
 
-func contextWithUser(ctx context.Context, username string) context.Context {
-	return context.WithValue(ctx, userContextKey, username)
+func contextWithIdentity(ctx context.Context, identity auth.Identity) context.Context {
+	return context.WithValue(ctx, identityContextKey, identity)
+}
+
+func identityFromContext(ctx context.Context) auth.Identity {
+	identity, _ := ctx.Value(identityContextKey).(auth.Identity)
+	return identity
 }

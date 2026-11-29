@@ -17,7 +17,7 @@
 
 pi-panel 是一个**单二进制**的树莓派管理面板。Go 后端直接操作 Linux GPIO 字符设备，Vue 3 前端内嵌在同一个可执行文件里；启动后打开浏览器，就能把 GPIO 17 这样的编号变成「摄像头开关」，并用一个开关控制高低电平。
 
-第一阶段聚焦一件事：**GPIO 输出控制与别名**。已在真实的 **Raspberry Pi 2 Model B Rev 1.1**（Raspbian 13 / Linux 6.18 armv7）上完成高低电平、别名持久化、重启恢复的实测。
+第一阶段聚焦：**GPIO 输出控制、别名与电平语义**。已在真实的 **Raspberry Pi 2 Model B Rev 1.1**（Raspbian 13 / Linux 6.18 armv7）上完成高低电平、别名持久化、重启恢复的实测。
 
 ![GPIO 管理面板](docs/screenshots/dashboard.png)
 
@@ -31,13 +31,20 @@ pi-panel 是一个**单二进制**的树莓派管理面板。Go 后端直接操�
 |---|---|
 | GPIO 输出 | 支持树莓派 40-pin 排针上的 BCM GPIO 2–27，共 26 个引脚；设置高电平或低电平 |
 | 引脚别名 | 每个引脚可设置最多 32 个字符的别名，例如「摄像头开关」「机箱风扇」；别名唯一 |
-| 状态持久化 | 电平、别名的写入落盘到 JSON；服务启动时自动恢复上次的电平 |
+| 电平语义 | 每个引脚可选「高电平开启」或「低电平开启（反相）」，适配低电平触发的继电器；开关与计数按设备开/关显示 |
+| 分组视图 | 「已命名」与「全部引脚」两个标签页；默认展示「已命名」，选择会保存在浏览器本地 |
+| 临时开启 | 卡片上可选 5/10/30/60 分钟，默认 10 分钟；到点自动关闭，提前手动切换会取消定时器 |
+| 定时任务 | 独立页面管理一次性、每天、每周任务；可打开或关闭设备，支持暂停与删除 |
+| 状态持久化 | 电平、别名、电平语义与定时任务落盘到 JSON；服务启动时恢复电平并执行已到期的一次性任务 |
 | 物理位置 | 每个引脚同时显示 BCM 编号与 40-pin 物理针脚号 |
 | 单管理员 | 首次启动生成随机强密码，无默认密码；强制修改初始密码 |
+| 单点登录 | 可选接入 [home-gate](https://github.com/LinuxSuRen/home-gate)：授权码 + PKCE、JWKS/EdDSA 校验、单点登出；本地密码登录保留为兜底 |
 | 移动端 | 320px 宽度起可用，手机浏览器可直接操作 |
 | 开发模式 | `--backend mock` 在 macOS / Windows / 无 GPIO 环境运行完整 UI |
 
-**电平语义**：开关「开」= 输出 3.3V 高电平，「关」= 输出 0V 低电平（推挽输出），不是高阻态。
+**电平语义**：默认为「高电平开启」，开关「开」= 输出 3.3V 高电平，「关」= 输出 0V 低电平（推挽输出），不是高阻态。引脚设置中可改为「低电平开启（反相）」，此时「开」= 0V、「关」= 3.3V；API 始终读写物理电平。
+
+**临时开启与定时任务**：两者都按设备语义工作，反相引脚的「打开设备」会自动写入物理低电平。临时开启会在指定时长后自动执行「关闭设备」；定时任务在服务后台每秒检查，按面板所在时区执行。一次性任务执行后自动禁用，每天/每周任务会保留并计算下次执行时间。
 
 ## 硬件与系统要求
 
@@ -133,17 +140,67 @@ sudo systemctl restart pi-panel
 
 新密码同样写入密码文件；重启服务后旧会话失效。
 
+## 接入 home-gate 单点登录
+
+SSO 默认关闭；配置后登录页会出现「使用门户单点登录」，本地密码登录仍可用作应急通道。面板本身仍是单管理员：门户账号登录后获得与本地管理员相同的权限，且不会被强制修改面板的本地初始密码。
+
+前置条件：home-gate 已运行，并设置了稳定的 `-issuer`（例如 `http://raspberrypi.local`）；其管理员密码已修改，且希望登录的用户有相应分组。
+
+1. 在 home-gate 中注册客户端，回调地址必须与面板对外地址完全一致：
+
+   ```bash
+   # 先通过 home-gate 管理界面或 API 申请 initial access token
+   curl -X POST http://raspberrypi.local/oauth2/register \
+     -H "Authorization: Bearer <initial-token>" \
+     -H 'Content-Type: application/json' \
+     -d '{
+       "client_name": "pi-panel",
+       "redirect_uris": ["http://raspberrypi.local:18090/oauth/callback"],
+       "scope": "openid profile email",
+       "token_endpoint_auth_method": "client_secret_basic",
+       "portal_url": "http://raspberrypi.local:18090"
+     }'
+   ```
+
+   保存响应中的 `client_id` 与 `client_secret`（secret 只返回一次）。
+
+2. 给 `pi-panel serve` 增加启动参数。secret 建议通过环境变量提供，避免出现在进程参数中：
+
+   ```bash
+   pi-panel serve --listen 0.0.0.0:18090 \
+     --data-dir /var/lib/pi-panel \
+     --sso-issuer http://raspberrypi.local \
+     --sso-client-id '<client_id>' \
+     --sso-redirect-url http://raspberrypi.local:18090/oauth/callback \
+     --sso-client-secret '<client_secret>'
+   ```
+
+   systemd 用户服务可用同名的 `PI_PANEL_SSO_ISSUER`、`PI_PANEL_SSO_CLIENT_ID`、`PI_PANEL_SSO_CLIENT_SECRET`、`PI_PANEL_SSO_REDIRECT_URL` 环境变量。可选 `--sso-allowed-group admin,ops`（逗号分隔）限制允许登录的门户分组。
+
+   如果浏览器能解析 `raspberrypi.local` 而 Pi 本机不能（常见 mDNS 场景），保留 issuer 为浏览器地址，并额外指定 `--sso-dial 192.168.1.2:80`（或 `PI_PANEL_SSO_DIAL`）：面板后端的发现/令牌请求会拨号到该地址，但发给浏览器的授权地址仍是 issuer 主机名，门户会话因此可以直接复用。
+
+3. 重启面板并验证：`GET /api/sso` 返回 `{"data":{"enabled":true,...}}`，登录页出现门户登录按钮。点击后如已在 home-gate 登录会直接跳回面板，否则先到门户登录。
+
+已登录门户的用户打开面板时会**自动登录**：面板先用 `prompt=none` 静默探测门户会话，有会话就直接回调建立本地会话，没有会话则停留在面板登录页（仍可点按钮进入门户登录或直接使用本地密码）。失败或跳过探测后 5 分钟内不会反复自动跳转。
+
+原理：面板在本地生成并校验 `state`/`nonce`/PKCE，令牌交换在服务端完成；ID token 按 JWKS 的 Ed25519 公钥验签，并校验 `iss`、`aud`、`exp`、`nonce`。面板只创建自己的 7 天会话，不保存门户 access token。退出时先清除面板会话，再跳到 home-gate 的 `end_session_endpoint` 完成单点登出。
+
+> issuer 必须与 home-gate 的 `-issuer` 完全一致，回调地址必须与注册值逐字一致；home-gate 没有 CORS，所有令牌请求都由面板后端发起，不需要浏览器跨域。
+
 ## 使用
 
-- 点引脚卡片右上角的铅笔图标设置别名，例如把 GPIO 17 命名为「摄像头开关」。
-- 点卡片右下角的开关切换电平；切换成功会显示「高电平」或「低电平」。
-- 服务重启时会自动恢复上次的电平。若某引脚在启动时被其他程序占用，卡片会显示「未接管」，服务日志记录具体原因。
-- 状态栏显示已开启引脚数量、设备型号与 GPIO 后端。
+- 用「已命名」/「全部引脚」标签页切换视图；默认展示「已命名」，刷新后会记住上次的选择。
+- 点引脚卡片右上角的铅笔图标设置别名和电平语义，例如把 GPIO 17 命名为「摄像头开关」并设为「低电平开启（反相）」。
+- 点卡片右下角的开关控制设备开/关；卡片同时显示物理电平（「高电平」/「低电平」）与「低电平为开」提示。
+- 卡片底部选择时长后点「开启」可临时打开设备，到点自动关闭；卡片会显示自动关闭时间。期间手动切换开关会取消这次定时器，避免覆盖之后的人工操作。
+- 顶栏「定时任务」进入独立页面：选择引脚、动作（打开/关闭设备）和重复方式（一次性/每天/每周），创建后可暂停、启用或删除。一次性任务使用浏览器本地时间填写，每天/每周任务使用面板所在时区的时间。
+- 服务重启时会自动恢复上次的物理电平，并执行在停机期间到期的一次性任务（包括临时开启的自动关闭）。若某引脚在启动时被其他程序占用，卡片会显示「未接管」，服务日志记录具体原因。
+- 状态栏按设备语义显示已开启数量、设备型号与 GPIO 后端。
 
 **接线前请确认**：
 
 - 树莓派 GPIO 为 3.3V 电平，直接驱动继电器、电机或 5V 设备可能损坏主板；请使用合适的光耦/继电器模块与独立供电。
-- 常见的低电平触发继电器模块，「开」往往对应低电平，请按模块说明接线，不要只看面板上的开关文字。
+- 常见的低电平触发继电器模块，「开」往往对应低电平；请在引脚设置中选择「低电平开启（反相）」，让面板的开关与设备状态一致。
 - GPIO 14/15 默认是串口，GPIO 2/3 是 I2C，GPIO 7–11 是 SPI，GPIO 12/13 可作 PWM；把这些引脚设为输出会改变其复用功能，可能影响正在使用这些总线的程序。
 
 ## 命令行
@@ -157,10 +214,18 @@ pi-panel version
 | 参数 | 默认值 | 说明 |
 |---|---|---|
 | `--listen` | `:8090` | HTTP 监听地址 |
-| `--data-dir` | `./data` | 数据目录，保存管理员、别名和电平 |
+| `--data-dir` | `./data` | 数据目录，保存管理员、别名、电平和定时任务 |
 | `--backend` | `auto` | `auto`/`native` 使用 `/dev/gpiochip0`；`mock` 使用内存模拟 |
 | `--chip` | `gpiochip0` | GPIO 字符设备名称 |
 | `--debug` | `false` | 输出调试日志 |
+| `--sso-issuer` | 空 | home-gate 的 issuer；留空表示关闭 SSO |
+| `--sso-client-id` | 空 | OIDC 客户端 ID |
+| `--sso-client-secret` | 空 | OIDC 客户端密钥，建议用 `PI_PANEL_SSO_CLIENT_SECRET` 提供 |
+| `--sso-redirect-url` | 空 | 与 home-gate 注册的回调地址完全一致 |
+| `--sso-allowed-group` | 空 | 允许的门户分组，逗号分隔；留空表示不限制 |
+| `--sso-dial` | 空 | 将后端 SSO 请求强制拨号到 `host:port`，浏览器看到的 issuer 不变 |
+
+SSO 参数也支持对应的 `PI_PANEL_SSO_ISSUER`、`PI_PANEL_SSO_CLIENT_ID`、`PI_PANEL_SSO_CLIENT_SECRET`、`PI_PANEL_SSO_REDIRECT_URL`、`PI_PANEL_SSO_ALLOWED_GROUP`、`PI_PANEL_SSO_DIAL` 环境变量。
 
 版本号由构建时注入，`pi-panel version` 与 Release tag、容器镜像 tag 同源。
 
@@ -171,24 +236,33 @@ pi-panel version
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | `GET` | `/api/health` | 健康检查，无需登录 |
-| `POST` | `/api/login` | 登录，参数 `username`、`password` |
+| `GET` | `/api/sso` | 是否启用 SSO、是否允许静默自动登录，以及登录/登出入口 |
+| `GET` | `/oauth/login` | 跳转到 home-gate 授权（浏览器导航） |
+| `GET` | `/oauth/callback` | home-gate 回调，校验后创建本地会话 |
+| `GET` | `/oauth/logout` | 清除本地会话并跳转门户完成单点登出 |
+| `POST` | `/api/login` | 本地密码登录，参数 `username`、`password` |
 | `POST` | `/api/logout` | 退出登录 |
 | `GET` | `/api/me` | 当前用户与是否必须改密 |
 | `PUT` | `/api/password` | 修改密码，参数 `current_password`、`new_password` |
 | `GET` | `/api/system` | 主机名、型号、后端、版本 |
-| `GET` | `/api/gpios` | 全部引脚、别名与当前电平 |
-| `PUT` | `/api/gpios/{pin}` | 设置别名，参数 `alias`；空字符串表示清除 |
-| `PUT` | `/api/gpios/{pin}/level` | 设置电平，参数 `level` 为 `0` 或 `1` |
+| `GET` | `/api/gpios` | 全部引脚、别名、当前电平与 `inverted` 语义 |
+| `PUT` | `/api/gpios/{pin}` | 设置引脚配置，参数 `alias`（空字符串表示清除）和/或 `inverted`（布尔值） |
+| `PUT` | `/api/gpios/{pin}/level` | 设置物理电平，参数 `level` 为 `0` 或 `1`；同时取消该引脚的临时开启定时器 |
+| `POST` | `/api/gpios/{pin}/temporary` | 临时打开设备，参数 `minutes`（1–1440，默认 10）；到点自动关闭 |
+| `GET` | `/api/tasks` | 定时任务列表，含 `next_run` 与引脚别名；临时自动关闭不在此列 |
+| `POST` | `/api/tasks` | 创建任务，参数 `pin`、`action`（`on`/`off`）、`repeat`（`once`/`daily`/`weekly`）、`at` 或 `time`、`weekdays` |
+| `PUT` | `/api/tasks/{id}` | 暂停或启用任务，参数 `enabled` 为布尔值 |
+| `DELETE` | `/api/tasks/{id}` | 删除任务 |
 
-`pin` 使用 BCM 编号，例如 `/api/gpios/17/level`。
+`pin` 使用 BCM 编号，例如 `/api/gpios/17/level`。`at` 使用 RFC3339，`time` 使用 `HH:MM`，`weekdays` 为 `0`（周日）到 `6`（周六）的数组。所有定时任务都按设备语义执行：反相引脚的 `on` 会写入物理低电平。
 
 ## 数据与安全
 
-- `panel.json`：管理员密码哈希（bcrypt）、引脚别名与电平；文件权限 `0600`，数据目录 `0700`。
+- `panel.json`：管理员密码哈希（bcrypt）、引脚别名、电平与 `inverted` 语义、定时任务；文件权限 `0600`，数据目录 `0700`。
 - `initial-admin-password`：仅在首次启动或重置密码时生成；修改密码成功后自动删除。
 - 初始密码使用 `crypto/rand` 生成，20 个字符，排除易混淆字符；不存在任何默认密码。
-- 会话 Cookie 为 `HttpOnly` + `SameSite=Lax`，有效期 7 天；会话保存在内存中，服务重启后需要重新登录。
-- 登录失败 5 次后按来源 IP 封禁 2 分钟。
+- 会话 Cookie 为 `HttpOnly` + `SameSite=Lax`，有效期 7 天；会话保存在内存中，服务重启后需要重新登录。SSO 会话会记录认证来源，因此不会被强制修改本地初始密码。
+- 登录失败 5 次后按来源 IP 封禁 2 分钟。SSO 的 `state` 只允许使用一次（5 分钟内），ID token 会校验签名、发行者、受众、过期时间和 nonce；异常回调返回不含敏感信息的错误页。
 - 面板默认以 **HTTP** 监听所有网卡，适合局域网使用。需要公网访问时请放在 HTTPS 反向代理之后，并保留原始 `Host` 头（写操作会校验 `Origin`）。
 - GPIO 操作依赖 `/dev/gpiochip0` 的 `gpio` 组权限，不需要 root，也不需要 systemd 提权。
 
@@ -228,7 +302,10 @@ cmd/               命令行入口（serve、version、reset-password）
 internal/board     树莓派 2B 引脚表
 internal/gpio      原生 GPIO 字符设备与 mock 后端
 internal/store     JSON 状态持久化
+internal/task      定时任务模型、校验与下次执行时间
+internal/scheduler 后台任务调度与 GPIO 执行
 internal/auth      密码、初始密码文件、会话
+internal/sso       home-gate OIDC 依赖方（发现、PKCE、JWKS 验签）
 internal/server    HTTP API、认证、静态资源
 web/               Vue 3 前端（构建产物内嵌）
 e2e/               Playwright 测试与截图脚本
@@ -237,7 +314,7 @@ deploy/            systemd unit
 
 ## 本阶段不做
 
-输入读取与中断、PWM、定时任务、多用户与权限模型、内置 TLS、GPIO 电平反转（低电平触发适配）、摄像头等具体外设集成。这些留给后续阶段。
+输入读取与中断、PWM、多用户与权限模型、内置 TLS、摄像头等具体外设集成。这些留给后续阶段。
 
 ## License
 

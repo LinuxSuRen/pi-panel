@@ -219,6 +219,74 @@ func TestGPIOAliasAndLevel(t *testing.T) {
 	}
 }
 
+func TestGPIOInvertedConfig(t *testing.T) {
+	env := newTestEnv(t)
+	env.login(t, initialPassword)
+	env.do(t, http.MethodPut, "/api/password", map[string]string{
+		"current_password": initialPassword,
+		"new_password":     changedPassword,
+	})
+
+	status, body := env.do(t, http.MethodPut, "/api/gpios/17", map[string]any{
+		"alias":    "低电平继电器",
+		"inverted": true,
+	})
+	if status != http.StatusOK || !bytes.Contains(body, []byte(`"inverted":true`)) {
+		t.Fatalf("set inverted config = %d %s", status, body)
+	}
+	state, ok := env.store.Pin(17)
+	if !ok || !state.Inverted || state.Alias != "低电平继电器" {
+		t.Fatalf("stored state = %+v", state)
+	}
+	if level, managed, _ := env.mock.Get(17); level != gpio.Low || managed {
+		t.Fatalf("config change must not drive the pin: level=%d managed=%v", level, managed)
+	}
+
+	// 物理低电平表示设备开启，API 仍然写入电平本身。
+	if status, body = env.do(t, http.MethodPut, "/api/gpios/17/level", map[string]int{"level": 0}); status != http.StatusOK || !bytes.Contains(body, []byte(`"level":0`)) {
+		t.Fatalf("set low level = %d %s", status, body)
+	}
+	if level, managed, _ := env.mock.Get(17); level != gpio.Low || !managed {
+		t.Fatalf("mock level = %d managed=%v", level, managed)
+	}
+
+	status, body = env.do(t, http.MethodGet, "/api/gpios", nil)
+	if status != http.StatusOK {
+		t.Fatalf("list gpios = %d %s", status, body)
+	}
+	var listed struct {
+		Data []gpioView `json:"data"`
+	}
+	if err := json.Unmarshal(body, &listed); err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, view := range listed.Data {
+		if view.Pin == 17 {
+			found = true
+			if !view.Inverted || view.Level != 0 || view.Alias != "低电平继电器" {
+				t.Fatalf("gpio view = %+v", view)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("pin 17 missing from the gpio list")
+	}
+
+	if status, body = env.do(t, http.MethodPut, "/api/gpios/17", map[string]any{}); status != http.StatusBadRequest {
+		t.Fatalf("empty config = %d %s", status, body)
+	}
+	if status, body = env.do(t, http.MethodPut, "/api/gpios/17", map[string]any{"inverted": false, "unknown": true}); status != http.StatusBadRequest {
+		t.Fatalf("unknown field = %d %s", status, body)
+	}
+	if status, body = env.do(t, http.MethodPut, "/api/gpios/99", map[string]any{"inverted": true}); status != http.StatusBadRequest || !bytes.Contains(body, []byte("pin_invalid")) {
+		t.Fatalf("invalid pin = %d %s", status, body)
+	}
+	if status, body = env.do(t, http.MethodPut, "/api/gpios/17", map[string]any{"inverted": false}); status != http.StatusOK || !bytes.Contains(body, []byte(`"inverted":false`)) {
+		t.Fatalf("clear inversion = %d %s", status, body)
+	}
+}
+
 func TestCrossOriginWriteRejected(t *testing.T) {
 	env := newTestEnv(t)
 	env.login(t, initialPassword)

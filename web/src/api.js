@@ -12,6 +12,8 @@ const ERROR_MESSAGES = {
   weak_password: '新密码至少需要 10 个字符',
   same_password: '新密码不能与当前密码相同',
   gpio_unavailable: 'GPIO 操作失败，请检查服务端权限或引脚是否被占用',
+  task_invalid: '定时任务参数不正确，请检查时间和重复方式',
+  duration_invalid: '临时开启时长需要在 1 到 1440 分钟之间',
   not_found: '请求的资源不存在',
   forbidden_origin: '请求来源校验失败，请刷新页面后重试',
   internal: '服务内部错误，请稍后重试',
@@ -85,14 +87,18 @@ export function getSystem() {
   return request('/api/system')
 }
 
+export function getSSO() {
+  return request('/api/sso')
+}
+
 export function getGPIOs() {
   return request('/api/gpios')
 }
 
-export function setAlias(pin, alias) {
+export function setPinConfig(pin, config) {
   return request(`/api/gpios/${encodeURIComponent(pin)}`, {
     method: 'PUT',
-    body: { alias }
+    body: config
   })
 }
 
@@ -101,4 +107,30 @@ export function setLevel(pin, level) {
     method: 'PUT',
     body: { level }
   })
+}
+
+export function temporaryOn(pin, minutes) {
+  return request(`/api/gpios/${encodeURIComponent(pin)}/temporary`, {
+    method: 'POST',
+    body: { minutes }
+  })
+}
+
+export function getTasks() {
+  return request('/api/tasks')
+}
+
+export function createTask(task) {
+  return request('/api/tasks', { method: 'POST', body: task })
+}
+
+export function setTaskEnabled(id, enabled) {
+  return request(`/api/tasks/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    body: { enabled }
+  })
+}
+
+export function deleteTask(id) {
+  return request(`/api/tasks/${encodeURIComponent(id)}`, { method: 'DELETE' })
 }

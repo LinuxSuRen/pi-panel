@@ -1,12 +1,25 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue'
-import { getGPIOs, getMe, getSystem, logout, setLevel } from './api'
+import {
+  getGPIOs,
+  getMe,
+  getSSO,
+  getSystem,
+  logout,
+  setLevel,
+  temporaryOn
+} from './api'
 import { notify } from './toast'
 import LoginView from './components/LoginView.vue'
 import PasswordView from './components/PasswordView.vue'
 import GPIOCard from './components/GPIOCard.vue'
-import AliasDialog from './components/AliasDialog.vue'
+import PinSettingsDialog from './components/PinSettingsDialog.vue'
+import TaskView from './components/TaskView.vue'
 import ToastStack from './components/ToastStack.vue'
+
+const PIN_TAB_KEY = 'pi-panel.pin-tab'
+const SSO_ATTEMPT_KEY = 'pi-panel.sso-attempt'
+const SSO_RETRY_WINDOW = 30 * 1000
 
 const booting = ref(true)
 const bootError = ref('')
@@ -17,22 +30,54 @@ const loading = ref(false)
 const loadError = ref('')
 const view = ref('panel')
 const forcedPassword = ref(false)
+const pinTab = ref(readPinTab())
 const aliasTarget = ref(null)
 const pending = ref({})
 const loggingOut = ref(false)
 
-const enabledCount = computed(() => gpios.value.filter(gpio => gpio.level === 1).length)
+const aliasedGPIOs = computed(() => gpios.value.filter(gpio => Boolean(gpio.alias)))
+const visibleGPIOs = computed(() =>
+  pinTab.value === 'aliased' ? aliasedGPIOs.value : gpios.value
+)
+const tabs = computed(() => [
+  { key: 'aliased', label: '已命名', count: aliasedGPIOs.value.length },
+  { key: 'all', label: '全部引脚', count: gpios.value.length }
+])
+const enabledCount = computed(() => gpios.value.filter(isDeviceOn).length)
 const versionLabel = computed(() => {
   const version = system.value && system.value.version
   if (!version || version === 'dev') return 'dev'
   return version.startsWith('v') ? version : `v${version}`
 })
 
+function isDeviceOn(gpio) {
+  return gpio.inverted ? gpio.level === 0 : gpio.level === 1
+}
+
+function readPinTab() {
+  try {
+    const saved = localStorage.getItem(PIN_TAB_KEY)
+    return saved === 'aliased' || saved === 'all' ? saved : 'aliased'
+  } catch {
+    return 'aliased'
+  }
+}
+
+function selectPinTab(tab) {
+  pinTab.value = tab
+  try {
+    localStorage.setItem(PIN_TAB_KEY, tab)
+  } catch {
+    // 浏览器禁用本地存储时仍可临时切换
+  }
+}
+
 onMounted(boot)
 
 async function boot() {
   booting.value = true
   bootError.value = ''
+  consumeSSOResult()
   try {
     const user = await getMe()
     me.value = user
@@ -46,11 +91,33 @@ async function boot() {
     if (error.code === 'unauthorized') {
       me.value = null
       view.value = 'panel'
+      tryAutoSSO()
     } else {
       bootError.value = error.message
     }
   } finally {
     booting.value = false
+  }
+}
+
+function consumeSSOResult() {
+  const result = new URLSearchParams(window.location.search).get('sso')
+  if (!result) return
+  window.history.replaceState(null, '', window.location.pathname + window.location.hash)
+  if (result === 'error') notify('单点登录失败，请使用本地密码登录或重试', 'error')
+}
+
+async function tryAutoSSO() {
+  try {
+    const info = await getSSO()
+    if (!info || !info.enabled || info.auto_login === false) return
+    const last = Number(sessionStorage.getItem(SSO_ATTEMPT_KEY) || 0)
+    if (Date.now() - last < SSO_RETRY_WINDOW) return
+    sessionStorage.setItem(SSO_ATTEMPT_KEY, String(Date.now()))
+    // prompt=none 会在门户已有会话时静默授权，否则回调返回 login_required。
+    window.location.replace('/oauth/login?prompt=none')
+  } catch {
+    // 探测失败时保留本地登录入口
   }
 }
 
@@ -115,6 +182,11 @@ function openPassword() {
 }
 
 async function handleLogout() {
+  if (system.value && system.value.sso_enabled) {
+    // 顶层跳转让门户也能清除会话，下次 SSO 登录不会自动回跳。
+    window.location.assign('/oauth/logout')
+    return
+  }
   loggingOut.value = true
   try {
     await logout()
@@ -133,13 +205,32 @@ async function handleLogout() {
 
 async function togglePin(gpio) {
   if (pending.value[gpio.pin]) return
-  const next = gpio.level === 1 ? 0 : 1
+  const turningOn = !isDeviceOn(gpio)
+  // 反相时「开」对应低电平，写入服务端的始终是物理电平。
+  const next = gpio.inverted ? (turningOn ? 0 : 1) : (turningOn ? 1 : 0)
   pending.value = { ...pending.value, [gpio.pin]: true }
   try {
     const updated = await setLevel(gpio.pin, next)
     replacePin(updated)
     const name = updated.alias || `GPIO ${updated.pin}`
-    notify(`${name} 已${updated.level === 1 ? '开启' : '关闭'}`)
+    notify(`${name} 已${isDeviceOn(updated) ? '开启' : '关闭'}`)
+  } catch (error) {
+    if (!handleAuthError(error)) notify(error.message, 'error')
+  } finally {
+    const rest = { ...pending.value }
+    delete rest[gpio.pin]
+    pending.value = rest
+  }
+}
+
+async function temporarySwitch(gpio, minutes) {
+  if (pending.value[gpio.pin]) return
+  pending.value = { ...pending.value, [gpio.pin]: true }
+  try {
+    const updated = await temporaryOn(gpio.pin, minutes)
+    replacePin(updated)
+    const name = updated.alias || `GPIO ${updated.pin}`
+    notify(`${name} 临时开启，${minutes} 分钟后自动关闭`)
   } catch (error) {
     if (!handleAuthError(error)) notify(error.message, 'error')
   } finally {
@@ -153,10 +244,18 @@ function replacePin(updated) {
   gpios.value = gpios.value.map(gpio => (gpio.pin === updated.pin ? updated : gpio))
 }
 
-function handleAliasSaved(updated) {
+function handlePinSaved(updated) {
+  const previous = aliasTarget.value
   replacePin(updated)
   aliasTarget.value = null
-  notify(updated.alias ? `别名已保存为「${updated.alias}」` : '已清除别名')
+  const messages = []
+  if (previous && updated.alias !== previous.alias) {
+    messages.push(updated.alias ? `别名已保存为「${updated.alias}」` : '已清除别名')
+  }
+  if (previous && Boolean(updated.inverted) !== Boolean(previous.inverted)) {
+    messages.push(updated.inverted ? '已改为低电平开启' : '已改为高电平开启')
+  }
+  if (messages.length) notify(messages.join('，'))
 }
 </script>
 
@@ -201,6 +300,14 @@ function handleAliasSaved(updated) {
 
       <div class="topbar__actions">
         <button
+          v-if="view !== 'password'"
+          class="btn btn--ghost"
+          type="button"
+          @click="view = view === 'tasks' ? 'panel' : 'tasks'"
+        >
+          {{ view === 'tasks' ? '返回面板' : '定时任务' }}
+        </button>
+        <button
           v-if="view === 'panel'"
           class="btn btn--ghost"
           type="button"
@@ -223,6 +330,12 @@ function handleAliasSaved(updated) {
         @auth-error="handleAuthError"
       />
 
+      <TaskView
+        v-else-if="view === 'tasks'"
+        :gpios="gpios"
+        @auth-error="handleAuthError"
+      />
+
       <template v-else>
         <section class="statusbar" aria-label="面板概况">
           <div class="statusbar__summary">
@@ -238,6 +351,21 @@ function handleAliasSaved(updated) {
           </div>
         </section>
 
+        <div class="tabs" role="tablist" aria-label="引脚分组">
+          <button
+            v-for="tab in tabs"
+            :key="tab.key"
+            class="tab"
+            :class="{ 'tab--active': pinTab === tab.key }"
+            type="button"
+            role="tab"
+            :aria-selected="pinTab === tab.key ? 'true' : 'false'"
+            @click="selectPinTab(tab.key)"
+          >
+            {{ tab.label }} <span class="tab__count">{{ tab.count }}</span>
+          </button>
+        </div>
+
         <section v-if="loading" class="skeleton-grid" aria-label="正在加载 GPIO 状态">
           <div v-for="n in 8" :key="n" class="skeleton"></div>
         </section>
@@ -248,13 +376,20 @@ function handleAliasSaved(updated) {
           <button class="btn btn--ghost" type="button" @click="loadPanel">重新加载</button>
         </section>
 
+        <section v-else-if="pinTab === 'aliased' && !visibleGPIOs.length" class="state-panel">
+          <h2>还没有已命名的引脚</h2>
+          <p>给引脚设置别名后，它们会出现在这个分组里。</p>
+          <button class="btn btn--ghost" type="button" @click="selectPinTab('all')">查看全部引脚</button>
+        </section>
+
         <section v-else class="gpio-grid" aria-label="GPIO 引脚">
           <GPIOCard
-            v-for="gpio in gpios"
+            v-for="gpio in visibleGPIOs"
             :key="gpio.pin"
             :gpio="gpio"
             :pending="Boolean(pending[gpio.pin])"
             @toggle="togglePin(gpio)"
+            @temporary="minutes => temporarySwitch(gpio, minutes)"
             @edit="aliasTarget = gpio"
           />
         </section>
@@ -272,11 +407,11 @@ function handleAliasSaved(updated) {
     </footer>
   </div>
 
-  <AliasDialog
+  <PinSettingsDialog
     v-if="aliasTarget"
     :gpio="aliasTarget"
     @close="aliasTarget = null"
-    @saved="handleAliasSaved"
+    @saved="handlePinSaved"
     @auth-error="handleAuthError"
   />
 </template>

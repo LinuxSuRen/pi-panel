@@ -49,9 +49,14 @@ try {
   await page.screenshot({ path: `${outputDir}/dashboard.png`, fullPage: true })
 
   await page.locator('article', { hasText: 'GPIO 18' }).getByRole('button', { name: /设置.*别名/ }).click()
-  await page.getByRole('heading', { name: '设置别名' }).waitFor()
+  await page.getByRole('heading', { name: '引脚设置' }).waitFor()
   await page.screenshot({ path: `${outputDir}/alias-dialog.png` })
   await page.getByRole('button', { name: '取消' }).click()
+
+  await page.getByRole('button', { name: '定时任务' }).click()
+  await page.getByRole('heading', { name: '新建定时任务' }).waitFor()
+  await page.screenshot({ path: `${outputDir}/tasks.png`, fullPage: true })
+  await page.getByRole('button', { name: '返回面板' }).click()
 
   const mobile = await browser.newContext({
     viewport: { width: 390, height: 844 },

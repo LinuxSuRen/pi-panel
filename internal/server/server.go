@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"html"
 	"io"
 	"io/fs"
 	"log/slog"
@@ -20,11 +21,15 @@ import (
 	"github.com/LinuxSuRen/pi-panel/internal/auth"
 	"github.com/LinuxSuRen/pi-panel/internal/board"
 	"github.com/LinuxSuRen/pi-panel/internal/gpio"
+	"github.com/LinuxSuRen/pi-panel/internal/sso"
 	"github.com/LinuxSuRen/pi-panel/internal/store"
+	"github.com/LinuxSuRen/pi-panel/internal/task"
 )
 
 const (
 	sessionCookie = "pi_panel_session"
+	ssoSkipCookie = "pi_panel_sso_skip"
+	ssoSkipMaxAge = 5 * 60
 	// SessionTTL is how long a browser login stays valid.
 	SessionTTL = 7 * 24 * time.Hour
 )
@@ -34,6 +39,7 @@ type Config struct {
 	Store        *store.Store
 	GPIO         gpio.Controller
 	Sessions     *auth.Sessions
+	SSO          *sso.Client
 	WebFS        fs.FS
 	PasswordFile string
 	Version      string
@@ -82,14 +88,23 @@ func New(cfg Config) (*Server, error) {
 
 func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/health", s.handleHealth)
+	s.mux.HandleFunc("GET /api/sso", s.handleSSOInfo)
+	s.mux.HandleFunc("GET /oauth/login", s.handleSSOLogin)
+	s.mux.HandleFunc("GET /oauth/callback", s.handleSSOCallback)
+	s.mux.HandleFunc("GET /oauth/logout", s.handleSSOLogout)
 	s.mux.HandleFunc("POST /api/login", s.handleLogin)
 	s.mux.HandleFunc("POST /api/logout", s.requireAuth(s.handleLogout))
 	s.mux.HandleFunc("GET /api/me", s.requireAuth(s.handleMe))
 	s.mux.HandleFunc("PUT /api/password", s.requireAuth(s.handleChangePassword))
 	s.mux.HandleFunc("GET /api/system", s.requireAuth(s.handleSystem))
 	s.mux.HandleFunc("GET /api/gpios", s.requireAuth(s.handleListGPIO))
-	s.mux.HandleFunc("PUT /api/gpios/{pin}", s.requireAuth(s.handleSetAlias))
+	s.mux.HandleFunc("PUT /api/gpios/{pin}", s.requireAuth(s.handleSetPinConfig))
 	s.mux.HandleFunc("PUT /api/gpios/{pin}/level", s.requireAuth(s.handleSetLevel))
+	s.mux.HandleFunc("POST /api/gpios/{pin}/temporary", s.requireAuth(s.handleTemporaryOn))
+	s.mux.HandleFunc("GET /api/tasks", s.requireAuth(s.handleListTasks))
+	s.mux.HandleFunc("POST /api/tasks", s.requireAuth(s.handleCreateTask))
+	s.mux.HandleFunc("PUT /api/tasks/{id}", s.requireAuth(s.handleSetTaskEnabled))
+	s.mux.HandleFunc("DELETE /api/tasks/{id}", s.requireAuth(s.handleDeleteTask))
 	s.mux.Handle("/", s.staticHandler())
 }
 
@@ -100,6 +115,98 @@ func (s *Server) Handler() http.Handler {
 
 func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
 	writeData(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+func (s *Server) handleSSOInfo(w http.ResponseWriter, r *http.Request) {
+	autoLogin := s.cfg.SSO != nil
+	if cookie, err := r.Cookie(ssoSkipCookie); err == nil && cookie.Value == "1" {
+		autoLogin = false
+	}
+	writeData(w, http.StatusOK, map[string]any{
+		"enabled":    s.cfg.SSO != nil,
+		"auto_login": autoLogin,
+		"login_url":  "/oauth/login",
+		"logout_url": "/oauth/logout",
+	})
+}
+
+// skipSSOAutoLogin stops the browser from immediately retrying silent SSO
+// after a failed or unavailable portal session.
+func (s *Server) skipSSOAutoLogin(w http.ResponseWriter) {
+	http.SetCookie(w, &http.Cookie{
+		Name: ssoSkipCookie, Value: "1", Path: "/",
+		HttpOnly: true, SameSite: http.SameSiteLaxMode, MaxAge: ssoSkipMaxAge,
+	})
+}
+
+func (s *Server) handleSSOLogin(w http.ResponseWriter, r *http.Request) {
+	if s.cfg.SSO == nil {
+		http.NotFound(w, r)
+		return
+	}
+	target, err := s.cfg.SSO.Begin(r.Context(), r.URL.Query().Get("prompt"))
+	if err != nil {
+		slog.Warn("start sso login", "error", err)
+		s.skipSSOAutoLogin(w)
+		writeSSOErrorPage(w, err.Error())
+		return
+	}
+	http.Redirect(w, r, target, http.StatusFound)
+}
+
+func (s *Server) handleSSOCallback(w http.ResponseWriter, r *http.Request) {
+	if s.cfg.SSO == nil {
+		http.NotFound(w, r)
+		return
+	}
+	if code := r.URL.Query().Get("error"); code != "" {
+		// prompt=none returns login_required here when the portal has no session.
+		// Show the normal panel login instead of an error page, and avoid an
+		// immediate silent-login retry.
+		slog.Info("sso login skipped", "error", code)
+		s.skipSSOAutoLogin(w)
+		http.Redirect(w, r, "/?sso=skip", http.StatusFound)
+		return
+	}
+	identity, err := s.cfg.SSO.Complete(r.Context(), r.URL.Query().Get("state"), r.URL.Query().Get("code"))
+	if err != nil {
+		slog.Warn("complete sso login", "error", err)
+		s.skipSSOAutoLogin(w)
+		http.Redirect(w, r, "/?sso=error", http.StatusFound)
+		return
+	}
+	token, err := s.cfg.Sessions.CreateSSO(identity.Username)
+	if err != nil {
+		slog.Error("create sso session", "error", err)
+		s.skipSSOAutoLogin(w)
+		http.Redirect(w, r, "/?sso=error", http.StatusFound)
+		return
+	}
+	s.setSessionCookie(w, r, token, int(SessionTTL.Seconds()))
+	http.Redirect(w, r, "/", http.StatusFound)
+}
+
+func (s *Server) handleSSOLogout(w http.ResponseWriter, r *http.Request) {
+	if cookie, err := r.Cookie(sessionCookie); err == nil {
+		s.cfg.Sessions.Delete(cookie.Value)
+	}
+	s.setSessionCookie(w, r, "", -1)
+	if s.cfg.SSO != nil {
+		s.skipSSOAutoLogin(w)
+		if target, err := s.cfg.SSO.LogoutURL(r.Context()); err == nil && target != "" {
+			http.Redirect(w, r, target, http.StatusFound)
+			return
+		}
+	}
+	http.Redirect(w, r, "/", http.StatusFound)
+}
+
+func writeSSOErrorPage(w http.ResponseWriter, message string) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusBadRequest)
+	_, _ = io.WriteString(w, `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>单点登录失败</title></head><body><h1>单点登录失败</h1><p>`+
+		html.EscapeString(message)+`</p><p><a href="/?sso=skip">返回面板</a></p></body></html>`)
 }
 
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
@@ -160,9 +267,14 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
+	identity := identityFromContext(r.Context())
+	username := identity.Username
+	if username == "" {
+		username = admin.Username
+	}
 	writeData(w, http.StatusOK, map[string]any{
-		"username":             admin.Username,
-		"must_change_password": admin.MustChangePassword,
+		"username":             username,
+		"must_change_password": admin.MustChangePassword && !identity.SSO,
 	})
 }
 
@@ -223,13 +335,14 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleSystem(w http.ResponseWriter, _ *http.Request) {
 	writeData(w, http.StatusOK, map[string]any{
-		"hostname":   s.cfg.Hostname,
-		"model":      s.cfg.Model,
-		"backend":    s.cfg.GPIO.Name(),
-		"version":    s.cfg.Version,
-		"commit":     s.cfg.Commit,
-		"build_date": s.cfg.Date,
-		"started_at": s.cfg.StartedAt.Format(time.RFC3339),
+		"hostname":    s.cfg.Hostname,
+		"model":       s.cfg.Model,
+		"backend":     s.cfg.GPIO.Name(),
+		"version":     s.cfg.Version,
+		"commit":      s.cfg.Commit,
+		"build_date":  s.cfg.Date,
+		"started_at":  s.cfg.StartedAt.Format(time.RFC3339),
+		"sso_enabled": s.cfg.SSO != nil,
 	})
 }
 
@@ -242,23 +355,24 @@ func (s *Server) handleListGPIO(w http.ResponseWriter, _ *http.Request) {
 	writeData(w, http.StatusOK, views)
 }
 
-func (s *Server) handleSetAlias(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleSetPinConfig(w http.ResponseWriter, r *http.Request) {
 	pin, ok := parsePin(r)
 	if !ok {
 		writeError(w, http.StatusBadRequest, "pin_invalid")
 		return
 	}
 	var req struct {
-		Alias *string `json:"alias"`
+		Alias    *string `json:"alias"`
+		Inverted *bool   `json:"inverted"`
 	}
 	if !decodeJSON(w, r, &req) {
 		return
 	}
-	if req.Alias == nil {
+	if req.Alias == nil && req.Inverted == nil {
 		writeError(w, http.StatusBadRequest, "invalid_request")
 		return
 	}
-	if err := s.cfg.Store.SetAlias(pin, *req.Alias); err != nil {
+	if err := s.cfg.Store.SetPinConfig(pin, req.Alias, req.Inverted); err != nil {
 		switch {
 		case errors.Is(err, store.ErrAliasConflict):
 			writeError(w, http.StatusConflict, "alias_conflict")
@@ -267,7 +381,7 @@ func (s *Server) handleSetAlias(w http.ResponseWriter, r *http.Request) {
 		case errors.Is(err, store.ErrPinInvalid):
 			writeError(w, http.StatusBadRequest, "pin_invalid")
 		default:
-			slog.Error("save alias", "pin", pin, "error", err)
+			slog.Error("save pin config", "pin", pin, "error", err)
 			writeError(w, http.StatusInternalServerError, "internal")
 		}
 		return
@@ -291,17 +405,203 @@ func (s *Server) handleSetLevel(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_request")
 		return
 	}
-	if err := s.cfg.GPIO.Set(pin, gpio.Level(*req.Level)); err != nil {
-		slog.Error("set gpio level", "pin", pin, "level", *req.Level, "error", err)
+	if err := s.applyLevel(pin, *req.Level); err != nil {
 		writeError(w, http.StatusInternalServerError, "gpio_unavailable")
 		return
 	}
-	if err := s.cfg.Store.SetLevel(pin, *req.Level); err != nil {
+	// Any manual switch cancels a pending temporary-on timer so it cannot
+	// change a state the user set afterwards.
+	if err := s.cfg.Store.DeleteTemporaryTask(pin); err != nil {
+		slog.Warn("cancel temporary task", "pin", pin, "error", err)
+	}
+	writeData(w, http.StatusOK, s.gpioView(board.Pin{BCM: pin, Physical: mustPhysical(pin)}))
+}
+
+// applyLevel drives the physical pin and persists the resulting state.
+func (s *Server) applyLevel(pin, level int) error {
+	if err := s.cfg.GPIO.Set(pin, gpio.Level(level)); err != nil {
+		slog.Error("set gpio level", "pin", pin, "level", level, "error", err)
+		return err
+	}
+	if err := s.cfg.Store.SetLevel(pin, level); err != nil {
 		slog.Error("save gpio level", "pin", pin, "error", err)
+		return err
+	}
+	return nil
+}
+
+func (s *Server) handleTemporaryOn(w http.ResponseWriter, r *http.Request) {
+	pin, ok := parsePin(r)
+	if !ok {
+		writeError(w, http.StatusBadRequest, "pin_invalid")
+		return
+	}
+	var req struct {
+		Minutes *int `json:"minutes"`
+	}
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	minutes := 10
+	if req.Minutes != nil {
+		minutes = *req.Minutes
+	}
+	if minutes < 1 || minutes > 1440 {
+		writeError(w, http.StatusBadRequest, "duration_invalid")
+		return
+	}
+	previous, _ := s.cfg.Store.Pin(pin)
+	level := 1
+	if previous.Inverted {
+		level = 0
+	}
+	if err := s.applyLevel(pin, level); err != nil {
+		writeError(w, http.StatusInternalServerError, "gpio_unavailable")
+		return
+	}
+	value, err := task.NewTemporary(pin, time.Now().Add(time.Duration(minutes)*time.Minute))
+	if err != nil {
+		slog.Error("create temporary task", "pin", pin, "error", err)
+		writeError(w, http.StatusInternalServerError, "internal")
+		return
+	}
+	if err := s.cfg.Store.ReplaceTemporaryTask(value); err != nil {
+		slog.Error("save temporary task", "pin", pin, "error", err)
+		// Roll back the pin so it is not left on without an auto-off timer.
+		if rollbackErr := s.applyLevel(pin, previous.Level); rollbackErr != nil {
+			slog.Error("roll back temporary switch", "pin", pin, "error", rollbackErr)
+		}
 		writeError(w, http.StatusInternalServerError, "internal")
 		return
 	}
 	writeData(w, http.StatusOK, s.gpioView(board.Pin{BCM: pin, Physical: mustPhysical(pin)}))
+}
+
+type taskView struct {
+	ID        string     `json:"id"`
+	Pin       int        `json:"pin"`
+	Action    string     `json:"action"`
+	Repeat    string     `json:"repeat"`
+	At        *time.Time `json:"at,omitempty"`
+	Time      string     `json:"time,omitempty"`
+	Weekdays  []int      `json:"weekdays,omitempty"`
+	Enabled   bool       `json:"enabled"`
+	Temporary bool       `json:"temporary,omitempty"`
+	CreatedAt time.Time  `json:"created_at"`
+	LastRun   *time.Time `json:"last_run,omitempty"`
+	Alias     string     `json:"alias"`
+	NextRun   string     `json:"next_run,omitempty"`
+}
+
+func (s *Server) taskViews() []taskView {
+	values := s.cfg.Store.Tasks()
+	views := make([]taskView, 0, len(values))
+	now := time.Now()
+	for _, value := range values {
+		views = append(views, s.taskView(value, now))
+	}
+	return views
+}
+
+func (s *Server) taskView(value task.Task, now time.Time) taskView {
+	state, _ := s.cfg.Store.Pin(value.Pin)
+	view := taskView{
+		ID:        value.ID,
+		Pin:       value.Pin,
+		Action:    value.Action,
+		Repeat:    value.Repeat,
+		Time:      value.Time,
+		Weekdays:  value.Weekdays,
+		Enabled:   value.Enabled,
+		Temporary: value.Temporary,
+		CreatedAt: value.CreatedAt,
+		LastRun:   value.LastRun,
+		Alias:     state.Alias,
+	}
+	if !value.At.IsZero() {
+		at := value.At
+		view.At = &at
+	}
+	if next := value.NextRun(now); !next.IsZero() {
+		view.NextRun = next.Format(time.RFC3339)
+	}
+	return view
+}
+
+func (s *Server) handleListTasks(w http.ResponseWriter, _ *http.Request) {
+	writeData(w, http.StatusOK, s.taskViews())
+}
+
+func (s *Server) handleCreateTask(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Pin      int    `json:"pin"`
+		Action   string `json:"action"`
+		Repeat   string `json:"repeat"`
+		At       string `json:"at,omitempty"`
+		Time     string `json:"time,omitempty"`
+		Weekdays []int  `json:"weekdays,omitempty"`
+	}
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	value, err := task.New(req.Pin, req.Action, req.Repeat, req.At, req.Time, req.Weekdays, false)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "task_invalid")
+		return
+	}
+	stored, err := s.cfg.Store.AddTask(value)
+	if err != nil {
+		switch {
+		case errors.Is(err, store.ErrPinInvalid):
+			writeError(w, http.StatusBadRequest, "pin_invalid")
+		default:
+			slog.Error("save task", "error", err)
+			writeError(w, http.StatusInternalServerError, "internal")
+		}
+		return
+	}
+	writeData(w, http.StatusOK, s.taskView(stored, time.Now()))
+}
+
+func (s *Server) handleSetTaskEnabled(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Enabled *bool `json:"enabled"`
+	}
+	if !decodeJSON(w, r, &req) || req.Enabled == nil {
+		writeError(w, http.StatusBadRequest, "invalid_request")
+		return
+	}
+	id := strings.TrimSpace(r.PathValue("id"))
+	if err := s.cfg.Store.SetTaskEnabled(id, *req.Enabled); err != nil {
+		if errors.Is(err, store.ErrTaskMissing) {
+			writeError(w, http.StatusNotFound, "not_found")
+			return
+		}
+		slog.Error("set task enabled", "id", id, "error", err)
+		writeError(w, http.StatusInternalServerError, "internal")
+		return
+	}
+	for _, value := range s.cfg.Store.Tasks() {
+		if value.ID == id {
+			writeData(w, http.StatusOK, s.taskView(value, time.Now()))
+			return
+		}
+	}
+	writeError(w, http.StatusNotFound, "not_found")
+}
+
+func (s *Server) handleDeleteTask(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	if err := s.cfg.Store.DeleteTask(id); err != nil {
+		if errors.Is(err, store.ErrTaskMissing) {
+			writeError(w, http.StatusNotFound, "not_found")
+			return
+		}
+		slog.Error("delete task", "id", id, "error", err)
+		writeError(w, http.StatusInternalServerError, "internal")
+		return
+	}
+	writeData(w, http.StatusOK, map[string]bool{"deleted": true})
 }
 
 type gpioView struct {
@@ -309,7 +609,11 @@ type gpioView struct {
 	PhysicalPin int    `json:"physical_pin"`
 	Alias       string `json:"alias"`
 	Level       int    `json:"level"`
-	Managed     bool   `json:"managed"`
+	// Inverted is true when a low level means the device is on.
+	Inverted bool `json:"inverted"`
+	Managed  bool `json:"managed"`
+	// TemporaryUntil is the RFC3339 time when an automatic off timer fires.
+	TemporaryUntil string `json:"temporary_until,omitempty"`
 }
 
 func (s *Server) gpioView(pin board.Pin) gpioView {
@@ -324,13 +628,18 @@ func (s *Server) gpioView(pin board.Pin) gpioView {
 	} else {
 		slog.Warn("read gpio level", "pin", pin.BCM, "error", err)
 	}
-	return gpioView{
+	view := gpioView{
 		Pin:         pin.BCM,
 		PhysicalPin: pin.Physical,
 		Alias:       state.Alias,
 		Level:       level,
+		Inverted:    state.Inverted,
 		Managed:     managed,
 	}
+	if temporary, ok := s.cfg.Store.TemporaryTask(pin.BCM); ok {
+		view.TemporaryUntil = temporary.At.Format(time.RFC3339)
+	}
+	return view
 }
 
 func (s *Server) requireAuth(next http.HandlerFunc) http.HandlerFunc {
@@ -340,7 +649,7 @@ func (s *Server) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 			writeError(w, http.StatusUnauthorized, "unauthorized")
 			return
 		}
-		username, ok := s.cfg.Sessions.Lookup(cookie.Value)
+		identity, ok := s.cfg.Sessions.LookupIdentity(cookie.Value)
 		if !ok {
 			writeError(w, http.StatusUnauthorized, "unauthorized")
 			return
@@ -350,7 +659,9 @@ func (s *Server) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 			writeError(w, http.StatusUnauthorized, "unauthorized")
 			return
 		}
-		if admin.MustChangePassword {
+		// SSO users already authenticated at the portal; they must not be
+		// forced to change the panel's local emergency password.
+		if admin.MustChangePassword && !identity.SSO {
 			switch r.URL.Path {
 			case "/api/password", "/api/me", "/api/logout":
 			default:
@@ -358,7 +669,7 @@ func (s *Server) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 				return
 			}
 		}
-		ctx := contextWithUser(r.Context(), username)
+		ctx := contextWithIdentity(r.Context(), identity)
 		next(w, r.WithContext(ctx))
 	}
 }

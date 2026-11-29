@@ -25,6 +25,9 @@ test('bootstrap, alias and GPIO level flow', async ({ page }) => {
   await page.getByLabel('确认新密码').fill('E2e-Passw0rd!')
   await page.getByRole('button', { name: '保存新密码' }).click()
   await expect(page.getByText('个引脚已开启')).toBeVisible()
+  await expect(page.getByRole('tab', { name: /已命名/ })).toHaveAttribute('aria-selected', 'true')
+  await expect(page.getByText('还没有已命名的引脚')).toBeVisible()
+  await page.getByRole('tab', { name: /全部引脚/ }).click()
 
   const card = page.locator('article', { hasText: 'GPIO 17' })
   await card.getByRole('button', { name: /设置.*别名/ }).click()
@@ -36,10 +39,11 @@ test('bootstrap, alias and GPIO level flow', async ({ page }) => {
   await expect(toggle).toHaveAttribute('aria-checked', 'false')
   await toggle.click()
   await expect(toggle).toHaveAttribute('aria-checked', 'true')
-  await expect(card.getByText('高电平')).toBeVisible()
+  await expect(card.getByText('高电平', { exact: true })).toBeVisible()
 
   await page.reload()
   await expect(page.getByText('个引脚已开启')).toBeVisible()
+  await expect(page.getByRole('tab', { name: /全部引脚/ })).toHaveAttribute('aria-selected', 'true')
   const restored = page.locator('article', { hasText: 'GPIO 17' })
   await expect(restored.getByRole('heading', { name: '摄像头开关' })).toBeVisible()
   await expect(restored.getByRole('switch')).toHaveAttribute('aria-checked', 'true')
@@ -49,6 +53,103 @@ test('bootstrap, alias and GPIO level flow', async ({ page }) => {
 
   await page.getByRole('button', { name: '退出' }).click()
   await expect(page.getByRole('button', { name: '登录' })).toBeVisible()
+})
+
+test('aliased tab and inverted relay semantics', async ({ page }) => {
+  await page.goto('/')
+  await page.getByLabel('密码').fill('E2e-Passw0rd!')
+  await page.getByRole('button', { name: '登录' }).click()
+  await expect(page.getByText('个引脚已开启')).toBeVisible()
+
+  const aliasedTab = page.getByRole('tab', { name: /已命名/ })
+  const allTab = page.getByRole('tab', { name: /全部引脚/ })
+  await expect(aliasedTab).toHaveAttribute('aria-selected', 'true')
+  await expect(page.locator('article')).toHaveCount(1)
+  await expect(page.locator('article', { hasText: 'GPIO 17' })).toBeVisible()
+  await expect(page.locator('article', { hasText: 'GPIO 18' })).toHaveCount(0)
+
+  await allTab.click()
+  await expect(allTab).toHaveAttribute('aria-selected', 'true')
+  await expect(page.locator('article')).toHaveCount(26)
+
+  await aliasedTab.click()
+  await expect(page.locator('article')).toHaveCount(1)
+  await allTab.click()
+
+  const card = page.locator('article', { hasText: 'GPIO 17' })
+  await card.getByRole('button', { name: /设置.*别名/ }).click()
+  await page.getByRole('dialog').getByLabel('电平语义').selectOption({ label: '低电平开启（反相）' })
+  await page.getByRole('button', { name: '保存' }).click()
+  await expect(page.getByText('已改为低电平开启')).toBeVisible()
+
+  const toggle = card.getByRole('switch')
+  await expect(toggle).toHaveAttribute('aria-checked', 'true')
+  await expect(card.locator('.pin__level')).toContainText('低电平')
+  await expect(card.getByText('低电平为开')).toBeVisible()
+  await expect(page.locator('.statusbar__summary')).toContainText('1 / 26')
+
+  await toggle.click()
+  await expect(toggle).toHaveAttribute('aria-checked', 'false')
+  await expect(card.locator('.pin__level')).toContainText('高电平')
+
+  await toggle.click()
+  await expect(toggle).toHaveAttribute('aria-checked', 'true')
+
+  await page.reload()
+  await expect(page.getByText('个引脚已开启')).toBeVisible()
+  await expect(allTab).toHaveAttribute('aria-selected', 'true')
+  const restored = page.locator('article', { hasText: 'GPIO 17' })
+  await expect(restored.getByRole('switch')).toHaveAttribute('aria-checked', 'true')
+  await restored.getByRole('button', { name: /设置.*别名/ }).click()
+  await expect(page.getByRole('dialog').getByLabel('电平语义')).toHaveValue('true')
+  await page.getByRole('button', { name: '取消' }).click()
+
+  await expect(aliasedTab).toContainText('1')
+  await aliasedTab.click()
+  await expect(page.locator('article')).toHaveCount(1)
+  await page.reload()
+  await expect(page.getByText('个引脚已开启')).toBeVisible()
+  await expect(aliasedTab).toHaveAttribute('aria-selected', 'true')
+  await expect(page.locator('article')).toHaveCount(1)
+})
+
+test('temporary switch and scheduled task page', async ({ page }) => {
+  await page.goto('/')
+  await page.getByLabel('密码').fill('E2e-Passw0rd!')
+  await page.getByRole('button', { name: '登录' }).click()
+  await expect(page.getByText('个引脚已开启')).toBeVisible()
+
+  await page.getByRole('tab', { name: /全部引脚/ }).click()
+  const card = page.locator('article', { hasText: 'GPIO 18' })
+  await card.getByLabel('临时开启时长').selectOption('5')
+  await card.getByRole('button', { name: /临时打开.*5 分钟后关闭/ }).click()
+  await expect(card.getByRole('switch')).toHaveAttribute('aria-checked', 'true')
+  await expect(card.locator('.pin__timer-state')).toContainText('自动关闭')
+
+  await card.getByRole('switch').click()
+  await expect(card.getByRole('switch')).toHaveAttribute('aria-checked', 'false')
+  await expect(card.locator('.pin__timer-state')).toHaveCount(0)
+
+  await page.getByRole('button', { name: '定时任务' }).click()
+  await expect(page.getByRole('heading', { name: '新建定时任务' })).toBeVisible()
+
+  await page.getByLabel('引脚').selectOption('18')
+  await page.getByLabel('动作').selectOption('off')
+  await page.getByLabel('重复方式').selectOption('daily')
+  await page.getByLabel('执行时间').fill('23:59')
+  await page.getByRole('button', { name: '创建任务' }).click()
+
+  const row = page.locator('.task-row', { hasText: 'GPIO 18' })
+  await expect(row).toContainText('关闭')
+  await expect(row).toContainText('每天 23:59')
+  await row.getByRole('button', { name: '暂停' }).click()
+  await expect(row).toContainText('已暂停')
+  await row.getByRole('button', { name: '启用' }).click()
+  await row.getByRole('button', { name: '删除' }).click()
+  await expect(row).toHaveCount(0)
+
+  await page.getByRole('button', { name: '返回面板' }).click()
+  await expect(page.getByText('个引脚已开启')).toBeVisible()
 })
 
 test('layout does not overflow at 320px', async ({ page }) => {
@@ -64,7 +165,15 @@ test('layout does not overflow at 320px', async ({ page }) => {
   expect(overflow).toBeLessThanOrEqual(0)
 
   await page.locator('article', { hasText: 'GPIO 17' }).getByRole('button', { name: /设置.*别名/ }).click()
-  await expect(page.getByRole('heading', { name: '设置别名' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: '引脚设置' })).toBeVisible()
   const dialog = await page.getByRole('dialog').boundingBox()
   expect(dialog.width).toBeLessThanOrEqual(320)
+  await page.getByRole('button', { name: '取消' }).click()
+
+  await page.getByRole('button', { name: '定时任务' }).click()
+  await expect(page.getByRole('heading', { name: '新建定时任务' })).toBeVisible()
+  const taskOverflow = await page.evaluate(
+    () => document.documentElement.scrollWidth - document.documentElement.clientWidth
+  )
+  expect(taskOverflow).toBeLessThanOrEqual(0)
 })

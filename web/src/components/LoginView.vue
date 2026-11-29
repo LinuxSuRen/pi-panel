@@ -1,6 +1,6 @@
 <script setup>
 import { onMounted, ref } from 'vue'
-import { login } from '../api'
+import { getSSO, login } from '../api'
 
 const emit = defineEmits(['success'])
 
@@ -9,9 +9,16 @@ const password = ref('')
 const loading = ref(false)
 const error = ref('')
 const passwordInput = ref(null)
+const ssoEnabled = ref(false)
 
-onMounted(() => {
+onMounted(async () => {
   if (passwordInput.value) passwordInput.value.focus()
+  try {
+    const info = await getSSO()
+    ssoEnabled.value = Boolean(info && info.enabled)
+  } catch {
+    // 单点登录探测失败时仍可使用本地密码登录
+  }
 })
 
 async function submit() {
@@ -70,6 +77,14 @@ async function submit() {
           {{ loading ? '正在登录…' : '登录' }}
         </button>
       </form>
+
+      <a
+        v-if="ssoEnabled"
+        class="btn btn--ghost btn--block sso-login"
+        href="/oauth/login"
+      >
+        使用门户单点登录
+      </a>
 
       <p class="auth-hint">
         首次启动的初始密码保存在服务端数据目录的

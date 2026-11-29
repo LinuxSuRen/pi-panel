@@ -9,12 +9,15 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
 	"github.com/LinuxSuRen/pi-panel/internal/auth"
 	"github.com/LinuxSuRen/pi-panel/internal/gpio"
+	"github.com/LinuxSuRen/pi-panel/internal/scheduler"
 	"github.com/LinuxSuRen/pi-panel/internal/server"
+	"github.com/LinuxSuRen/pi-panel/internal/sso"
 	"github.com/LinuxSuRen/pi-panel/internal/store"
 	"github.com/LinuxSuRen/pi-panel/internal/system"
 	"github.com/LinuxSuRen/pi-panel/web"
@@ -27,6 +30,16 @@ type serveOptions struct {
 	chip    string
 	backend string
 	debug   bool
+	sso     ssoOptions
+}
+
+type ssoOptions struct {
+	issuer       string
+	clientID     string
+	clientSecret string
+	redirectURL  string
+	allowedGroup string
+	dialAddress  string
 }
 
 func newServeCmd(info BuildInfo) *cobra.Command {
@@ -42,11 +55,24 @@ func newServeCmd(info BuildInfo) *cobra.Command {
 	}
 	flags := cmd.Flags()
 	flags.StringVar(&opts.listen, "listen", ":8090", "HTTP 监听地址")
-	flags.StringVar(&opts.dataDir, "data-dir", "./data", "数据目录，保存管理员和 GPIO 状态")
+	flags.StringVar(&opts.dataDir, "data-dir", "./data", "数据目录，保存管理员、GPIO 状态和定时任务")
 	flags.StringVar(&opts.chip, "chip", "gpiochip0", "GPIO 字符设备名称")
 	flags.StringVar(&opts.backend, "backend", "auto", "GPIO 后端：auto、native 或 mock")
 	flags.BoolVar(&opts.debug, "debug", false, "输出调试日志")
+	flags.StringVar(&opts.sso.issuer, "sso-issuer", envOrDefault("PI_PANEL_SSO_ISSUER", ""), "home-gate 的 issuer 地址，例如 http://raspberrypi.local")
+	flags.StringVar(&opts.sso.clientID, "sso-client-id", envOrDefault("PI_PANEL_SSO_CLIENT_ID", ""), "OIDC 客户端 ID")
+	flags.StringVar(&opts.sso.clientSecret, "sso-client-secret", envOrDefault("PI_PANEL_SSO_CLIENT_SECRET", ""), "OIDC 客户端密钥，建议用环境变量提供")
+	flags.StringVar(&opts.sso.redirectURL, "sso-redirect-url", envOrDefault("PI_PANEL_SSO_REDIRECT_URL", ""), "OIDC 回调地址，必须与 home-gate 中注册的一致")
+	flags.StringVar(&opts.sso.allowedGroup, "sso-allowed-group", envOrDefault("PI_PANEL_SSO_ALLOWED_GROUP", ""), "仅允许门户中指定分组的用户登录，逗号分隔")
+	flags.StringVar(&opts.sso.dialAddress, "sso-dial", envOrDefault("PI_PANEL_SSO_DIAL", ""), "强制 SSO 服务端请求拨号到 host:port，保持 issuer 的浏览器地址不变")
 	return cmd
+}
+
+func envOrDefault(key, fallback string) string {
+	if value := os.Getenv(key); value != "" {
+		return value
+	}
+	return fallback
 }
 
 func runServe(ctx context.Context, info BuildInfo, opts *serveOptions) error {
@@ -56,6 +82,8 @@ func runServe(ctx context.Context, info BuildInfo, opts *serveOptions) error {
 	}
 	logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: level}))
 	slog.SetDefault(logger)
+	runCtx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+	defer stop()
 
 	st, err := store.Open(opts.dataDir)
 	if err != nil {
@@ -78,11 +106,19 @@ func runServe(ctx context.Context, info BuildInfo, opts *serveOptions) error {
 		slog.Warn("使用 mock 后端，不会操作真实 GPIO")
 	}
 	restorePins(st, controller)
+	tasks := scheduler.Start(runCtx, st, controller)
+	defer tasks.Stop()
+
+	ssoClient, err := configureSSO(runCtx, opts.sso)
+	if err != nil {
+		return err
+	}
 
 	srv, err := server.New(server.Config{
 		Store:        st,
 		GPIO:         controller,
 		Sessions:     auth.NewSessions(server.SessionTTL),
+		SSO:          ssoClient,
 		WebFS:        web.Dist(),
 		PasswordFile: auth.InitialPasswordPath(opts.dataDir),
 		Version:      info.Version,
@@ -123,10 +159,8 @@ func runServe(ctx context.Context, info BuildInfo, opts *serveOptions) error {
 		"data", opts.dataDir,
 	)
 
-	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
-	defer stop()
 	select {
-	case <-ctx.Done():
+	case <-runCtx.Done():
 		slog.Info("收到退出信号，正在停止")
 	case err := <-serveErr:
 		if err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -141,6 +175,35 @@ func runServe(ctx context.Context, info BuildInfo, opts *serveOptions) error {
 		_ = httpServer.Close()
 	}
 	return nil
+}
+
+func configureSSO(ctx context.Context, opts ssoOptions) (*sso.Client, error) {
+	if opts.issuer == "" && opts.clientID == "" && opts.clientSecret == "" &&
+		opts.redirectURL == "" && opts.allowedGroup == "" && opts.dialAddress == "" {
+		return nil, nil
+	}
+	var groups []string
+	for _, group := range strings.Split(opts.allowedGroup, ",") {
+		if trimmed := strings.TrimSpace(group); trimmed != "" {
+			groups = append(groups, trimmed)
+		}
+	}
+	client, err := sso.New(sso.Config{
+		Issuer:        opts.issuer,
+		ClientID:      opts.clientID,
+		ClientSecret:  opts.clientSecret,
+		RedirectURL:   opts.redirectURL,
+		AllowedGroups: groups,
+		DialAddress:   opts.dialAddress,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("配置单点登录: %w", err)
+	}
+	if err := client.Discover(ctx); err != nil {
+		return nil, fmt.Errorf("连接单点登录服务: %w", err)
+	}
+	slog.Info("已启用 home-gate 单点登录", "issuer", opts.issuer, "client_id", opts.clientID)
+	return client, nil
 }
 
 func openController(backend, chip string) (gpio.Controller, error) {

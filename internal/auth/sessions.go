@@ -7,9 +7,15 @@ import (
 	"time"
 )
 
+// Identity is the authenticated owner of a session.
+type Identity struct {
+	Username string
+	SSO      bool
+}
+
 type session struct {
-	username string
-	expires  time.Time
+	Identity
+	expires time.Time
 }
 
 // Sessions is an in-memory session store. Sessions do not survive a restart,
@@ -30,8 +36,18 @@ func NewSessions(ttl time.Duration) *Sessions {
 	}
 }
 
-// Create starts a session for username and returns its token.
+// Create starts a password-based session for username and returns its token.
 func (s *Sessions) Create(username string) (string, error) {
+	return s.create(Identity{Username: username})
+}
+
+// CreateSSO starts a session authenticated by the external identity provider.
+// SSO sessions do not have to change the panel's local initial password.
+func (s *Sessions) CreateSSO(username string) (string, error) {
+	return s.create(Identity{Username: username, SSO: true})
+}
+
+func (s *Sessions) create(identity Identity) (string, error) {
 	raw := make([]byte, 32)
 	if _, err := rand.Read(raw); err != nil {
 		return "", err
@@ -39,26 +55,32 @@ func (s *Sessions) Create(username string) (string, error) {
 	token := base64.RawURLEncoding.EncodeToString(raw)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.entries[token] = session{username: username, expires: s.now().Add(s.ttl)}
+	s.entries[token] = session{Identity: identity, expires: s.now().Add(s.ttl)}
 	return token, nil
 }
 
 // Lookup returns the username for a live token.
 func (s *Sessions) Lookup(token string) (string, bool) {
+	identity, ok := s.LookupIdentity(token)
+	return identity.Username, ok
+}
+
+// LookupIdentity returns the owner of a live token, including its auth source.
+func (s *Sessions) LookupIdentity(token string) (Identity, bool) {
 	if token == "" {
-		return "", false
+		return Identity{}, false
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	entry, ok := s.entries[token]
 	if !ok {
-		return "", false
+		return Identity{}, false
 	}
 	if !s.now().Before(entry.expires) {
 		delete(s.entries, token)
-		return "", false
+		return Identity{}, false
 	}
-	return entry.username, true
+	return entry.Identity, true
 }
 
 // Delete removes one session.

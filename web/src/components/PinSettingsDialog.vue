@@ -1,6 +1,6 @@
 <script setup>
 import { nextTick, onMounted, ref } from 'vue'
-import { setAlias } from '../api'
+import { setPinConfig } from '../api'
 
 const props = defineProps({
   gpio: { type: Object, required: true }
@@ -10,6 +10,7 @@ const emit = defineEmits(['close', 'saved', 'auth-error'])
 const dialog = ref(null)
 const input = ref(null)
 const alias = ref(props.gpio.alias || '')
+const inverted = ref(Boolean(props.gpio.inverted))
 const saving = ref(false)
 const error = ref('')
 
@@ -32,14 +33,17 @@ function onBackdrop(event) {
 
 async function save(value = alias.value) {
   const trimmed = value.trim()
-  if (trimmed === (props.gpio.alias || '')) {
+  if (trimmed === (props.gpio.alias || '') && inverted.value === Boolean(props.gpio.inverted)) {
     close()
     return
   }
   saving.value = true
   error.value = ''
   try {
-    const updated = await setAlias(props.gpio.pin, trimmed)
+    const updated = await setPinConfig(props.gpio.pin, {
+      alias: trimmed,
+      inverted: inverted.value
+    })
     emit('saved', updated)
   } catch (err) {
     if (err.code === 'unauthorized' || err.code === 'password_change_required') {
@@ -62,7 +66,7 @@ function clearAlias() {
   <dialog ref="dialog" class="modal" @close="emit('close')" @click="onBackdrop">
     <form class="modal__panel" @submit.prevent="save()">
       <header class="modal__head">
-        <h2>设置别名</h2>
+        <h2>引脚设置</h2>
         <p>GPIO {{ gpio.pin }} · 物理引脚 {{ gpio.physical_pin }}</p>
       </header>
 
@@ -78,6 +82,15 @@ function clearAlias() {
         />
       </label>
       <p class="field-hint">最多 32 个字符。留空保存即清除别名。</p>
+
+      <label class="field">
+        电平语义
+        <select v-model="inverted">
+          <option :value="false">高电平开启（默认）</option>
+          <option :value="true">低电平开启（反相）</option>
+        </select>
+      </label>
+      <p class="field-hint">低电平触发的继电器请选「低电平开启」；面板会按设备状态显示开/关。</p>
       <p v-if="error" class="form-error" role="alert">{{ error }}</p>
 
       <footer class="modal__foot">

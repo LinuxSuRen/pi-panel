@@ -5,6 +5,9 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
+
+	"github.com/LinuxSuRen/pi-panel/internal/task"
 )
 
 func TestBootstrapAndReload(t *testing.T) {
@@ -101,6 +104,95 @@ func TestSetLevelKeepsAlias(t *testing.T) {
 	}
 }
 
+func TestInvertedPinPersists(t *testing.T) {
+	dir := t.TempDir()
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetInverted(17, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetAlias(17, "低电平继电器"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetLevel(17, 0); err != nil {
+		t.Fatal(err)
+	}
+	state, _ := s.Pin(17)
+	if !state.Inverted || state.Level != 0 || state.Alias != "低电平继电器" {
+		t.Fatalf("unexpected state: %+v", state)
+	}
+
+	reloaded, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, ok := reloaded.Pin(17)
+	if !ok || !state.Inverted || state.Level != 0 {
+		t.Fatalf("inverted state not reloaded: %+v", state)
+	}
+	if err := s.SetAlias(17, ""); err != nil {
+		t.Fatal(err)
+	}
+	state, ok = s.Pin(17)
+	if !ok || !state.Inverted || !state.Managed {
+		t.Fatalf("clearing alias must keep an inverted managed pin: %+v", state)
+	}
+	if err := s.SetInverted(17, false); err != nil {
+		t.Fatal(err)
+	}
+	if state, _ = s.Pin(17); state.Inverted {
+		t.Fatalf("inverted flag not cleared: %+v", state)
+	}
+}
+
+func TestInvertedEntryWithoutAliasOrLevel(t *testing.T) {
+	s, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetInverted(18, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := s.Pin(18); !ok {
+		t.Fatal("an inverted pin must be persisted even without an alias")
+	}
+	if err := s.SetInverted(18, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := s.Pin(18); ok {
+		t.Fatal("clearing inversion should remove an otherwise empty pin entry")
+	}
+	if err := s.SetInverted(0, true); !errors.Is(err, ErrPinInvalid) {
+		t.Fatalf("reserved pin = %v, want ErrPinInvalid", err)
+	}
+}
+
+func TestSetPinConfigKeepsUnspecifiedFields(t *testing.T) {
+	s, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	alias := "  机箱风扇  "
+	inverted := true
+	if err := s.SetPinConfig(18, &alias, &inverted); err != nil {
+		t.Fatal(err)
+	}
+	state, _ := s.Pin(18)
+	if state.Alias != "机箱风扇" || !state.Inverted {
+		t.Fatalf("unexpected state: %+v", state)
+	}
+	notInverted := false
+	if err := s.SetPinConfig(18, nil, &notInverted); err != nil {
+		t.Fatal(err)
+	}
+	state, _ = s.Pin(18)
+	if state.Alias != "机箱风扇" || state.Inverted {
+		t.Fatalf("alias changed while updating inversion: %+v", state)
+	}
+}
+
 func TestCorruptFile(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, fileName), []byte("{"), 0o600); err != nil {
@@ -108,5 +200,67 @@ func TestCorruptFile(t *testing.T) {
 	}
 	if _, err := Open(dir); err == nil {
 		t.Fatal("expected an error for corrupt JSON")
+	}
+}
+
+func TestTasksPersist(t *testing.T) {
+	dir := t.TempDir()
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := task.New(18, task.ActionOn, task.RepeatDaily, "", "08:30", nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AddTask(first); err != nil {
+		t.Fatal(err)
+	}
+	second, err := task.NewTemporary(18, time.Now().Add(10*time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ReplaceTemporaryTask(second); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ReplaceTemporaryTask(second); err != nil {
+		t.Fatal(err)
+	}
+	if values := s.Tasks(); len(values) != 2 {
+		t.Fatalf("got %d tasks, want 2", len(values))
+	}
+	if got, ok := s.TemporaryTask(18); !ok || got.ID != second.ID {
+		t.Fatalf("temporary task = %+v, ok=%v", got, ok)
+	}
+
+	reloaded, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	values := reloaded.Tasks()
+	if len(values) != 2 {
+		t.Fatalf("reloaded %d tasks, want 2", len(values))
+	}
+	found := false
+	for _, value := range values {
+		if value.ID == first.ID {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatal("daily task was not persisted")
+	}
+	if err := reloaded.SetTaskEnabled(first.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := reloaded.DeleteTask(second.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := reloaded.DeleteTemporaryTask(18); err != nil {
+		t.Fatal(err)
+	}
+	if values := reloaded.Tasks(); len(values) != 1 || values[0].Enabled {
+		t.Fatalf("unexpected tasks after updates: %+v", values)
 	}
 }
