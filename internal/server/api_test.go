@@ -78,6 +78,13 @@ func newTestEnvWithOneWire(t *testing.T, oneWire OneWireManager) *testEnv {
 				UART: system.BusStatus{Enabled: true, Devices: []string{"serial0 → ttyAMA0"}},
 			}
 		},
+		Audio: func() system.Audio {
+			return system.Audio{
+				Output: system.BusStatus{Enabled: true, Devices: []string{"00-00 Headphones pcm"}},
+				Input:  system.BusStatus{Note: "树莓派没有内置麦克风"},
+				Cards:  []string{"card 0 [Headphones] bcm2835_headpho - bcm2835 Headphones"},
+			}
+		},
 		Metrics: func() system.Metrics {
 			return system.Metrics{
 				CPUPercent: 12.5,

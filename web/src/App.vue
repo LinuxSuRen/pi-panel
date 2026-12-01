@@ -492,6 +492,7 @@ function handlePinSaved(updated) {
         :board="(system && system.board) || {}"
         :temperature="temperature"
         :buses="(system && system.buses) || {}"
+        :audio="(system && system.audio) || {}"
         :gpios="gpios"
         @select="focusPin"
       />

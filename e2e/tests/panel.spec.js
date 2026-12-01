@@ -301,6 +301,19 @@ test('system temperature and bus status are displayed when available', async ({ 
         note: '串口已被内核控制台占用'
       }
     }
+    payload.data.audio = {
+      cards: ['card 0 [Headphones] bcm2835_headpho - bcm2835 Headphones'],
+      output: {
+        enabled: true,
+        devices: ['00-00 Headphones pcm'],
+        note: '板载 3.5mm 模拟输出可用'
+      },
+      input: {
+        enabled: false,
+        devices: [],
+        note: '树莓派没有内置麦克风，录音需要外接设备'
+      }
+    }
     await route.fulfill({ response, json: payload })
   })
 
@@ -313,12 +326,20 @@ test('system temperature and bus status are displayed when available', async ({ 
   await expect(page.locator('.board-fact', { hasText: 'SoC 温度' })).toContainText('42.8°C')
 
   await expect(page.getByRole('heading', { name: '总线状态' })).toBeVisible()
-  await expect(page.locator('.bus-item')).toHaveCount(3)
-  await expect(page.locator('.bus-item--on')).toHaveCount(2)
-  await expect(page.locator('.bus-item--pending')).toHaveCount(1)
-  await expect(page.locator('.bus-item', { hasText: 'I2C' })).toContainText('i2c-1')
-  await expect(page.locator('.bus-item', { hasText: 'SPI' })).toContainText('待重启')
-  await expect(page.locator('.bus-item', { hasText: 'UART' })).toContainText('串口已被内核控制台占用')
+  const busSection = page.locator('section[aria-label="总线状态"]')
+  await expect(busSection.locator('.bus-item')).toHaveCount(3)
+  await expect(busSection.locator('.bus-item--on')).toHaveCount(2)
+  await expect(busSection.locator('.bus-item--pending')).toHaveCount(1)
+  await expect(busSection.locator('.bus-item', { hasText: 'I2C' })).toContainText('i2c-1')
+  await expect(busSection.locator('.bus-item', { hasText: 'SPI' })).toContainText('待重启')
+  await expect(busSection.locator('.bus-item', { hasText: 'UART' })).toContainText('串口已被内核控制台占用')
+
+  const audioSection = page.locator('section[aria-label="音频状态"]')
+  await expect(audioSection.getByRole('heading', { name: '音频输入 / 输出' })).toBeVisible()
+  await expect(audioSection.locator('.bus-item', { hasText: '音频输出' })).toContainText('可用')
+  await expect(audioSection.locator('.bus-item', { hasText: '音频输入' })).toContainText('不可用')
+  await expect(audioSection).toContainText('bcm2835 Headphones')
+  await expect(audioSection).toContainText('没有内置麦克风')
 })
 
 test('dashboard updates from the live stream', async ({ page }) => {

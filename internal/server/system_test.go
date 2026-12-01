@@ -21,6 +21,7 @@ func TestSystemIncludesBoardLayout(t *testing.T) {
 		Backend     string       `json:"backend"`
 		Board       boardView    `json:"board"`
 		Buses       system.Buses `json:"buses"`
+		Audio       system.Audio `json:"audio"`
 		Temperature *struct {
 			Celsius float64 `json:"celsius"`
 			Source  string  `json:"source"`
@@ -57,6 +58,12 @@ func TestSystemIncludesBoardLayout(t *testing.T) {
 	}
 	if !info.Buses.UART.Enabled || len(info.Buses.UART.Devices) != 1 {
 		t.Fatalf("UART bus = %+v", info.Buses.UART)
+	}
+	if !info.Audio.Output.Enabled || len(info.Audio.Output.Devices) != 1 {
+		t.Fatalf("audio output = %+v", info.Audio.Output)
+	}
+	if info.Audio.Input.Enabled || len(info.Audio.Cards) != 1 {
+		t.Fatalf("audio = %+v", info.Audio)
 	}
 }
 
