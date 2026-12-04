@@ -116,11 +116,13 @@ func (s *Server) registerTools() {
 		Name:        "list_switches",
 		Title:       "列出电子开关",
 		Description: "列出所有可控 GPIO 开关及其别名、物理引脚、物理电平、设备开关状态和临时开启到期时间。",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
 	}, s.listSwitches)
 	mcp.AddTool(s.server, &mcp.Tool{
 		Name:        "get_switch",
 		Title:       "查询电子开关",
 		Description: "按别名（name）或 BCM GPIO 编号（pin）查询一个开关的当前状态。",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
 	}, s.getSwitch)
 	mcp.AddTool(s.server, &mcp.Tool{
 		Name:        "set_switch",
@@ -136,21 +138,25 @@ func (s *Server) registerTools() {
 		Name:        "list_sensors",
 		Title:       "列出传感器",
 		Description: "列出已配置的 DS18B20 传感器及其当前读数，同时列出 sysfs 中发现但尚未配置的 1-Wire 设备。",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
 	}, s.listSensors)
 	mcp.AddTool(s.server, &mcp.Tool{
 		Name:        "read_sensor",
 		Title:       "读取传感器",
 		Description: "按传感器 ID、名称或 1-Wire 地址读取一个已配置的 DS18B20 温度。只有一个传感器时可省略参数。",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
 	}, s.readSensor)
 	mcp.AddTool(s.server, &mcp.Tool{
 		Name:        "discover_sensors",
 		Title:       "发现 1-Wire 传感器",
 		Description: "列出当前 sysfs 中可直接读取的 DS18B20 设备，用于确认接线和地址。",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
 	}, s.discoverSensors)
 	mcp.AddTool(s.server, &mcp.Tool{
 		Name:        "get_system_status",
 		Title:       "查询系统状态",
 		Description: "查询树莓派主机名、型号、SoC 温度、CPU/内存/磁盘占用以及 I2C/SPI/UART 总线状态。",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
 	}, s.getSystemStatus)
 }
 
