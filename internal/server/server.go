@@ -3,6 +3,7 @@ package server
 
 import (
 	"bytes"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -22,6 +23,7 @@ import (
 	"github.com/LinuxSuRen/pi-panel/internal/auth"
 	"github.com/LinuxSuRen/pi-panel/internal/board"
 	"github.com/LinuxSuRen/pi-panel/internal/gpio"
+	"github.com/LinuxSuRen/pi-panel/internal/mcpserver"
 	"github.com/LinuxSuRen/pi-panel/internal/sensor"
 	"github.com/LinuxSuRen/pi-panel/internal/settings"
 	"github.com/LinuxSuRen/pi-panel/internal/sso"
@@ -63,7 +65,10 @@ type Config struct {
 	ThermalStatus func() thermal.Status
 	Sensors       SensorReader
 	OneWire       OneWireManager
-	StartedAt     time.Time
+	// MCPToken enables the MCP endpoint at /mcp when non-empty. Requests must
+	// send it as an "Authorization: Bearer <token>" header.
+	MCPToken  string
+	StartedAt time.Time
 }
 
 // SensorReader supplies live readings for configured sensors.
@@ -90,6 +95,7 @@ type Server struct {
 	mux       *http.ServeMux
 	limiter   *loginLimiter
 	dummyHash string
+	mcp       http.Handler
 }
 
 // New validates cfg and registers every route.
@@ -134,6 +140,24 @@ func New(cfg Config) (*Server, error) {
 	if hash, err := auth.HashPassword("pi-panel-dummy-password"); err == nil {
 		s.dummyHash = hash
 	}
+	if cfg.MCPToken != "" {
+		mcpSrv, err := mcpserver.New(mcpserver.Config{
+			Store:       cfg.Store,
+			GPIO:        cfg.GPIO,
+			Sensors:     cfg.Sensors,
+			Temperature: cfg.Temperature,
+			Buses:       cfg.Buses,
+			Metrics:     cfg.Metrics,
+			Hostname:    cfg.Hostname,
+			Model:       cfg.Model,
+			Version:     cfg.Version,
+			StartedAt:   cfg.StartedAt,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("create mcp server: %w", err)
+		}
+		s.mcp = mcpSrv.Handler()
+	}
 	s.routes()
 	return s, nil
 }
@@ -150,6 +174,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("PUT /api/password", s.requireAuth(s.handleChangePassword))
 	s.mux.HandleFunc("GET /api/settings", s.requireAuth(s.handleGetSettings))
 	s.mux.HandleFunc("PUT /api/settings/thermal", s.requireAuth(s.handleUpdateThermal))
+	s.mux.HandleFunc("PUT /api/settings/mcp", s.requireAuth(s.handleUpdateMCP))
+	s.mux.HandleFunc("GET /api/settings/mcp/token", s.requireAuth(s.handleMCPToken))
 	s.mux.HandleFunc("GET /api/system", s.requireAuth(s.handleSystem))
 	s.mux.HandleFunc("GET /api/dashboard", s.requireAuth(s.handleDashboard))
 	s.mux.HandleFunc("GET /api/dashboard/stream", s.requireAuth(s.handleDashboardStream))
@@ -166,6 +192,20 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/tasks", s.requireAuth(s.handleCreateTask))
 	s.mux.HandleFunc("PUT /api/tasks/{id}", s.requireAuth(s.handleSetTaskEnabled))
 	s.mux.HandleFunc("DELETE /api/tasks/{id}", s.requireAuth(s.handleDeleteTask))
+	if s.mcp != nil {
+		authenticated := s.requireMCPToken(s.mcp)
+		s.mux.HandleFunc("/mcp", func(w http.ResponseWriter, r *http.Request) {
+			if !s.cfg.Store.Settings().MCP.Enabled {
+				writeError(w, http.StatusNotFound, "not_found")
+				return
+			}
+			authenticated.ServeHTTP(w, r)
+		})
+	} else {
+		s.mux.HandleFunc("/mcp", func(w http.ResponseWriter, _ *http.Request) {
+			writeError(w, http.StatusNotFound, "not_found")
+		})
+	}
 	s.mux.Handle("/", s.staticHandler())
 }
 
@@ -418,8 +458,40 @@ func (s *Server) handleUpdateThermal(w http.ResponseWriter, r *http.Request) {
 	writeData(w, http.StatusOK, result)
 }
 
+func (s *Server) handleUpdateMCP(w http.ResponseWriter, r *http.Request) {
+	var update struct {
+		Enabled *bool `json:"enabled"`
+	}
+	if !decodeJSON(w, r, &update) {
+		return
+	}
+	if update.Enabled == nil {
+		writeError(w, http.StatusBadRequest, "invalid_request")
+		return
+	}
+	if s.mcp == nil {
+		writeError(w, http.StatusConflict, "mcp_unavailable")
+		return
+	}
+	if err := s.cfg.Store.SetMCPEnabled(*update.Enabled); err != nil {
+		slog.Error("save MCP settings", "error", err)
+		writeError(w, http.StatusInternalServerError, "internal")
+		return
+	}
+	writeData(w, http.StatusOK, s.settingsData())
+}
+
+func (s *Server) handleMCPToken(w http.ResponseWriter, _ *http.Request) {
+	if s.mcp == nil {
+		writeError(w, http.StatusConflict, "mcp_unavailable")
+		return
+	}
+	writeData(w, http.StatusOK, map[string]string{"token": s.cfg.MCPToken})
+}
+
 func (s *Server) settingsData() map[string]any {
-	value := s.cfg.Store.Settings().Thermal
+	stored := s.cfg.Store.Settings()
+	value := stored.Thermal
 	if value.IsZero() {
 		value = settings.Default().Thermal
 	}
@@ -430,6 +502,10 @@ func (s *Server) settingsData() map[string]any {
 	return map[string]any{
 		"thermal": value,
 		"status":  status,
+		"mcp": map[string]bool{
+			"enabled":   stored.MCP.Enabled && s.mcp != nil,
+			"available": s.mcp != nil,
+		},
 	}
 }
 
@@ -985,6 +1061,33 @@ func (s *Server) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 		ctx := contextWithIdentity(r.Context(), identity)
 		next(w, r.WithContext(ctx))
 	}
+}
+
+// requireMCPToken protects the MCP endpoint with a dedicated bearer token so
+// agents do not need an interactive browser session.
+func (s *Server) requireMCPToken(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		token, ok := bearerToken(r)
+		if !ok || subtle.ConstantTimeCompare([]byte(token), []byte(s.cfg.MCPToken)) != 1 {
+			w.Header().Set("WWW-Authenticate", `Bearer realm="pi-panel-mcp"`)
+			writeError(w, http.StatusUnauthorized, "unauthorized")
+			return
+		}
+		// The standalone SSE stream is long-lived; lift the server-wide write
+		// deadline for it just like the dashboard stream does.
+		_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
+		next.ServeHTTP(w, r)
+	})
+}
+
+func bearerToken(r *http.Request) (string, bool) {
+	header := strings.TrimSpace(r.Header.Get("Authorization"))
+	const prefix = "bearer "
+	if len(header) <= len(prefix) || !strings.EqualFold(header[:len(prefix)], prefix) {
+		return "", false
+	}
+	token := strings.TrimSpace(header[len(prefix):])
+	return token, token != ""
 }
 
 func (s *Server) setSessionCookie(w http.ResponseWriter, r *http.Request, token string, maxAge int) {

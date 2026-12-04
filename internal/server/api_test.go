@@ -22,6 +22,7 @@ import (
 const (
 	initialPassword = "initial-password-123"
 	changedPassword = "changed-password-456"
+	testMCPToken    = "test-mcp-token-0123456789abcdef"
 )
 
 type testEnv struct {
@@ -94,6 +95,7 @@ func newTestEnvWithOneWire(t *testing.T, oneWire OneWireManager) *testEnv {
 		},
 		Sensors:   &fakeSensorReader{devices: []sensor.Device{{Address: "28-0316a4b1c2d3", Celsius: 23.5}}},
 		OneWire:   oneWire,
+		MCPToken:  testMCPToken,
 		StartedAt: time.Now(),
 	})
 	if err != nil {

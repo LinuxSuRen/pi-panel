@@ -266,6 +266,42 @@ func TestOldSettingsDocumentGetsDefaults(t *testing.T) {
 	}
 }
 
+func TestMCPSettingsMigrationAndPersistence(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, fileName)
+	raw := `{"version":1,"pins":{},"settings":{"thermal":{"enabled":false,"shutdown_celsius":90,"resume_celsius":75,"sample_seconds":10,"sustained_readings":3,"cooldown_minutes":10}}}`
+	if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !s.Settings().MCP.Enabled || s.Settings().Thermal.ShutdownCelsius != 90 {
+		t.Fatalf("old settings not preserved: %+v", s.Settings())
+	}
+	if err := s.SetMCPEnabled(false); err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reloaded.Settings().MCP.Enabled || reloaded.Settings().Thermal.ShutdownCelsius != 90 {
+		t.Fatalf("settings not reloaded: %+v", reloaded.Settings())
+	}
+	if err := os.WriteFile(path, []byte(`{"version":1,"pins":{},"settings":{"mcp":{"enabled":false}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err = Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reloaded.Settings().MCP.Enabled || reloaded.Settings().Thermal.ShutdownCelsius != settings.DefaultShutdownCelsius {
+		t.Fatalf("missing thermal defaults reset MCP: %+v", reloaded.Settings())
+	}
+}
+
 func TestSensorCRUDPersists(t *testing.T) {
 	dir := t.TempDir()
 	s, err := Open(dir)
