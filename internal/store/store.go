@@ -107,6 +107,7 @@ func Open(dir string) (*Store, error) {
 	case err != nil:
 		return nil, fmt.Errorf("读取 %s: %w", s.path, err)
 	default:
+		s.data.Settings = settings.Default()
 		if err := json.Unmarshal(raw, &s.data); err != nil {
 			return nil, fmt.Errorf("解析 %s: %w", s.path, err)
 		}
@@ -120,7 +121,7 @@ func Open(dir string) (*Store, error) {
 			s.data.Pins = map[int]PinState{}
 		}
 		if s.data.Settings.Thermal.IsZero() {
-			s.data.Settings = settings.Default()
+			s.data.Settings.Thermal = settings.DefaultThermalProtection()
 		}
 		// The file contains a password hash; keep it private even if it was
 		// copied in with a wider mode.
@@ -170,6 +171,14 @@ func (s *Store) Settings() settings.Settings {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.data.Settings.Clone()
+}
+
+// SetMCPEnabled persists the MCP endpoint setting.
+func (s *Store) SetMCPEnabled(enabled bool) error {
+	return s.update(func(d *Data) error {
+		d.Settings.MCP.Enabled = enabled
+		return nil
+	})
 }
 
 // UpdateThermalProtection validates and persists user-editable thermal fields.

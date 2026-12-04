@@ -48,6 +48,7 @@ pi-panel 是一个**单二进制**的树莓派设备管理面板。Go 后端直�
 | 引脚布局 | 独立「GPIO 布局」页面按物理位置展示排针，标注 GPIO、5V、3V3、GND 与 HAT 保留脚的功能；点击 GPIO 可定位到控制面板卡片 |
 | 单管理员 | 首次启动生成随机强密码，无默认密码；强制修改初始密码 |
 | 单点登录 | 可选接入 [home-gate](https://github.com/LinuxSuRen/home-gate)：授权码 + PKCE、JWKS/EdDSA 校验、单点登出；本地密码登录保留为兜底 |
+| MCP | 内置 Streamable HTTP MCP 服务（`/mcp`）：查询与切换电子开关、临时开启、读取 DS18B20、发现 1-Wire 设备、查看系统状态；Bearer Token 鉴权 |
 | 移动端 | 320px 宽度起可用，手机浏览器可直接操作 |
 | 开发模式 | `--backend mock` 在 macOS / Windows / 无 GPIO 环境运行完整 UI |
 
@@ -66,6 +67,8 @@ pi-panel 是一个**单二进制**的树莓派设备管理面板。Go 后端直�
 **首页总览与资源监控**：登录后默认进入 dashboard，把设备温度、CPU、内存、磁盘、传感器读数和电子开关放在同一页。页面通过 `EventSource` 订阅 `/api/dashboard/stream`，服务端连接后立即推送一次快照，此后每 2 秒推送一次；断线会自动重连，浏览器不支持 EventSource 时回退到定时请求 `/api/dashboard`。CPU 用量由两次 `/proc/stat` 快照计算（包含 iowait）；内存优先使用 `MemAvailable`，否则回退到 `MemFree + Buffers + Cached`；磁盘使用根文件系统的 `statfs`。采样结果缓存 2 秒，避免刷新页面时反复读取。数据不可用时显示「不可用」，不会让整页加载失败。
 
 **读数传感器**：「传感器」页可添加、编辑、删除 DS18B20，并配置 GPIO 引脚与可选的 `28-xxxxxxxxxxxx` 设备地址。添加或编辑传感器时，面板会自动把 `dtoverlay=w1-gpio,gpiopin=<你的引脚>` 写入 `/boot/firmware/config.txt`（不存在时回退到 `/boot/config.txt`），写入前按时间戳备份原文件，并替换已有的 `w1-gpio` 行；**需要重启树莓派后才会生效**，页面会持续显示重启提示。服务启动时也会按已保存的传感器同步一次配置，因此早期添加的传感器在升级后同样会被配置。写入需要面板服务有 root 权限（或对该配置文件的写权限）；没有权限时传感器仍会保存，页面提示手动配置的方法。面板只从 `/sys/bus/w1/devices/28-*/w1_slave` 读取温度，校验 CRC 后把 `t=` 的毫摄氏度转换为一位小数；数据脚与 3.3V 之间仍需接一个 4.7kΩ 上拉电阻。留空地址时读取第一个发现的设备；接了多个传感器时建议填写地址。在 mock 后端下不会修改启动配置，也没有 sysfs 设备，页面会显示读数错误，但不影响其他功能。
+
+**MCP**：面板内置 MCP 服务，与网页共用同一份 GPIO、传感器和定时任务状态，因此 MCP 里的开关操作会立即反映到首页，反之亦然。MCP 使用独立 Bearer Token 鉴权，不依赖浏览器会话；具体接入方式见下文「通过 MCP 控制设备」。
 
 ![系统设置页面](docs/screenshots/settings.png)
 
@@ -266,6 +269,51 @@ SSO 默认关闭；配置后登录页会出现「使用门户单点登录」，�
 
 > issuer 必须与 home-gate 的 `-issuer` 完全一致，回调地址必须与注册值逐字一致；home-gate 没有 CORS，所有令牌请求都由面板后端发起，不需要浏览器跨域。
 
+## 通过 MCP 控制设备
+
+面板内置 [Model Context Protocol](https://modelcontextprotocol.io/) 服务，使用 Streamable HTTP 传输，默认随 `serve` 启动，地址为 `http://<树莓派 IP>:8090/mcp`。MCP 客户端可以查询电子开关和传感器，也可以直接打开/关闭设备、临时开启和查看系统状态。
+
+服务端使用独立的 Bearer Token 鉴权，与网页登录密码互不影响。未通过 `--mcp-token` 或 `PI_PANEL_MCP_TOKEN` 指定时，首次启动会在数据目录生成 `mcp-token` 文件（权限 `0600`）：
+
+```bash
+sudo cat /var/lib/pi-panel/mcp-token
+```
+
+在「系统设置」的 MCP 服务区域点击「复制 MCP 配置 JSON」，即可复制包含当前面板访问地址和令牌的配置；如浏览器阻止自动复制，页面会提供可手动复制的文本。配置包含令牌，请勿泄露。地址使用浏览器当前访问的地址；若 MCP 客户端无法通过该地址访问面板（例如使用了 `localhost`），请将其修改为客户端可访问的地址。
+
+也可手动把地址和令牌配置到支持 Streamable HTTP 的 MCP 客户端。通用 JSON 配置示例（不同客户端的字段名可能略有差异，请以客户端文档为准）：
+
+```json
+{
+  "mcpServers": {
+    "pi-panel": {
+      "type": "http",
+      "url": "http://raspberrypi.local:8090/mcp",
+      "headers": {
+        "Authorization": "Bearer <mcp-token>"
+      }
+    }
+  }
+}
+```
+
+可用的工具：
+
+| 工具 | 说明 |
+|---|---|
+| `list_switches` | 列出所有 GPIO 开关的别名、物理引脚、物理电平、设备开关状态和临时开启到期时间 |
+| `get_switch` | 按别名或 BCM GPIO 编号查询一个开关 |
+| `set_switch` | 按别名或 BCM GPIO 编号打开/关闭设备；自动处理低电平反相语义，并取消旧的临时开启定时器 |
+| `set_switch_temporary` | 临时打开设备，默认 10 分钟，范围 1–1440 分钟，到点自动关闭 |
+| `list_sensors` | 列出已配置的 DS18B20 及其读数，并列出 sysfs 中发现但未配置的设备 |
+| `read_sensor` | 按 ID、名称或 1-Wire 地址读取温度；只有一个传感器时可省略参数 |
+| `discover_sensors` | 发现当前 sysfs 中可读取的 DS18B20 地址和温度 |
+| `get_system_status` | 主机名、型号、SoC 温度、CPU/内存/磁盘占用与 I2C/SPI/UART 总线状态 |
+
+`set_switch` 返回的 `on` 已按「低电平开启」语义换算，`level` 始终是物理电平。MCP 与网页、定时任务共享同一把 GPIO 控制器，操作后状态会同步显示在首页。
+
+可在「系统设置」中打开或关闭 MCP，设置立即生效并在重启后保留；关闭后新的 MCP 请求将被拒绝，已在执行的请求可能继续完成。也可加 `--mcp=false` 在启动时强制禁用，此时不能在页面开启，需修改启动参数并重启。令牌拥有与网页管理员相同的设备控制权限，请勿泄露。若面板需要跨公网访问，请务必放在 HTTPS 反向代理之后，或仅通过内网/VPN 暴露。
+
 ## 使用
 
 - 用「已命名」/「全部引脚」标签页切换视图；默认展示「已命名」，刷新后会记住上次的选择。
@@ -299,6 +347,8 @@ pi-panel version
 | `--backend` | `auto` | `auto`/`native` 使用 `/dev/gpiochip0`；`mock` 使用内存模拟 |
 | `--chip` | `gpiochip0` | GPIO 字符设备名称 |
 | `--debug` | `false` | 输出调试日志 |
+| `--mcp` | `true` | 启用 MCP 服务（Streamable HTTP，位于 `/mcp`）；`--mcp=false` 关闭 |
+| `--mcp-token` | 空 | MCP 访问令牌，建议用 `PI_PANEL_MCP_TOKEN` 提供；留空时自动生成并保存到数据目录 |
 | `--sso-issuer` | 空 | home-gate 的 issuer；留空表示关闭 SSO |
 | `--sso-client-id` | 空 | OIDC 客户端 ID |
 | `--sso-client-secret` | 空 | OIDC 客户端密钥，建议用 `PI_PANEL_SSO_CLIENT_SECRET` 提供 |
@@ -325,8 +375,10 @@ SSO 参数也支持对应的 `PI_PANEL_SSO_ISSUER`、`PI_PANEL_SSO_CLIENT_ID`、
 | `POST` | `/api/logout` | 退出登录 |
 | `GET` | `/api/me` | 当前用户与是否必须改密 |
 | `PUT` | `/api/password` | 修改密码，参数 `current_password`、`new_password` |
-| `GET` | `/api/settings` | 系统设置与保护状态：`thermal` 为可编辑配置，`status` 为运行时检测结果 |
+| `GET` | `/api/settings` | 系统设置与保护状态：`thermal` 为高温配置，`status` 为运行时检测结果，`mcp` 包含 `enabled` 和 `available`（是否允许通过设置启用） |
 | `PUT` | `/api/settings/thermal` | 修改高温保护，参数 `enabled`、`shutdown_celsius`、`resume_celsius`、`sample_seconds`、`sustained_readings`、`cooldown_minutes`，可只提交部分字段 |
+| `PUT` | `/api/settings/mcp` | 修改 MCP 开关，参数 `enabled`；启动参数强制禁用时返回 409 |
+| `GET` | `/api/settings/mcp/token` | 已登录管理员获取 MCP 令牌，用于生成客户端配置；启动参数强制禁用时返回 409，响应不缓存 |
 | `GET` | `/api/system` | 主机名、后端、版本、`board`（型号、修订版本、处理器、内存、制造商、排针数量与完整 `pinout`）、`temperature`（`celsius`、`source`）和 `buses`（I2C / SPI / UART 状态） |
 | `GET` | `/api/dashboard` | 首页完整快照：`system`、`metrics`、`gpios`、`sensors` 与采样时间 `at` |
 | `GET` | `/api/dashboard/stream` | SSE 实时流（需要会话 Cookie）：`event: snapshot`，立即推送一次，此后每 2 秒一次 |
@@ -343,13 +395,15 @@ SSO 参数也支持对应的 `PI_PANEL_SSO_ISSUER`、`PI_PANEL_SSO_CLIENT_ID`、
 | `POST` | `/api/tasks` | 创建任务，参数 `pin`、`action`（`on`/`off`）、`repeat`（`once`/`daily`/`weekly`）、`at` 或 `time`、`weekdays` |
 | `PUT` | `/api/tasks/{id}` | 暂停或启用任务，参数 `enabled` 为布尔值 |
 | `DELETE` | `/api/tasks/{id}` | 删除任务 |
+| `POST`/`GET`/`DELETE` | `/mcp` | MCP Streamable HTTP 端点；使用 `Authorization: Bearer <token>`，不使用会话 Cookie |
 
-`pin` 使用 BCM 编号，例如 `/api/gpios/17/level`。`at` 使用 RFC3339，`time` 使用 `HH:MM`，`weekdays` 为 `0`（周日）到 `6`（周六）的数组。所有定时任务都按设备语义执行：反相引脚的 `on` 会写入物理低电平。传感器配置错误码为 `sensor_invalid`、`sensor_conflict` 和 `sensor_missing`。
+`pin` 使用 BCM 编号，例如 `/api/gpios/17/level`。`at` 使用 RFC3339，`time` 使用 `HH:MM`，`weekdays` 为 `0`（周日）到 `6`（周六）的数组。所有定时任务都按设备语义执行：反相引脚的 `on` 会写入物理低电平。传感器配置错误码为 `sensor_invalid`、`sensor_conflict` 和 `sensor_missing`。MCP 端点需要独立的 `mcp-token`，不是 `pi_panel_session` Cookie。
 
 ## 数据与安全
 
 - `panel.json`：管理员密码哈希（bcrypt）、引脚别名、电平与 `inverted` 语义、传感器配置、定时任务、系统设置与高温保护触发记录；文件权限 `0600`，数据目录 `0700`。
 - `initial-admin-password`：仅在首次启动或重置密码时生成；修改密码成功后自动删除。
+- `mcp-token`：MCP 的 Bearer Token，首次启用 MCP 时生成；权限 `0600`。可用 `--mcp-token` 或 `PI_PANEL_MCP_TOKEN` 覆盖，覆盖时不会写入文件。
 - 初始密码使用 `crypto/rand` 生成，20 个字符，排除易混淆字符；不存在任何默认密码。
 - 会话 Cookie 为 `HttpOnly` + `SameSite=Lax`，有效期 7 天；会话保存在内存中，服务重启后需要重新登录。SSO 会话会记录认证来源，因此不会被强制修改本地初始密码。
 - 登录失败 5 次后按来源 IP 封禁 2 分钟。SSO 的 `state` 只允许使用一次（5 分钟内），ID token 会校验签名、发行者、受众、过期时间和 nonce；异常回调返回不含敏感信息的错误页。
