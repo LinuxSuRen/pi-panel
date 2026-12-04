@@ -5,6 +5,7 @@ const props = defineProps({
   board: { type: Object, default: () => ({}) },
   temperature: { type: Object, default: null },
   buses: { type: Object, default: () => ({}) },
+  audio: { type: Object, default: () => ({}) },
   gpios: { type: Array, default: () => [] }
 })
 
@@ -50,6 +51,13 @@ const busList = computed(() => [
   { key: 'spi', label: 'SPI', description: '显示屏、Flash、无线模块', ...(props.buses.spi || {}) },
   { key: 'uart', label: 'UART', description: '串口设备、调试控制台', ...(props.buses.uart || {}) }
 ])
+const audioCards = computed(() =>
+  Array.isArray(props.audio.cards) ? props.audio.cards : []
+)
+const audioList = computed(() => [
+  { key: 'output', label: '音频输出', description: '3.5mm 耳机 / HDMI / USB 声卡', ...(props.audio.output || {}) },
+  { key: 'input', label: '音频输入', description: 'USB 麦克风 / I2S 麦克风', ...(props.audio.input || {}) }
+])
 const facts = computed(() => {
   const value = props.board
   return [
@@ -79,6 +87,16 @@ function busState(bus) {
 
 function deviceList(bus) {
   return bus.devices && bus.devices.length ? bus.devices.join('、') : '无设备节点'
+}
+
+function audioState(audio) {
+  if (audio.enabled) return { label: '可用', tone: 'on' }
+  return { label: '不可用', tone: 'off' }
+}
+
+function audioDevices(audio) {
+  if (audio.devices && audio.devices.length) return audio.devices.join('、')
+  return audio.key === 'input' ? '无采集设备' : '无播放设备'
 }
 
 function detail(pin) {
@@ -146,6 +164,38 @@ function pinLabel(pin) {
             <span class="mono">{{ bus.config.join(' · ') }}</span>
           </p>
           <p v-if="bus.note" class="bus-item__note">{{ bus.note }}</p>
+        </article>
+      </div>
+    </section>
+
+    <section class="bus-status" aria-label="音频状态">
+      <div class="bus-status__head">
+        <div>
+          <h2>音频输入 / 输出</h2>
+          <p>只读检测 ALSA 声卡、播放与采集设备；树莓派没有内置麦克风，录音需要外接设备。</p>
+        </div>
+      </div>
+      <p v-if="audioCards.length" class="audio-cards">
+        <span class="bus-item__label">声卡</span>
+        <span class="mono">{{ audioCards.join(' · ') }}</span>
+      </p>
+      <div class="bus-grid">
+        <article
+          v-for="audio in audioList"
+          :key="audio.key"
+          class="bus-item"
+          :class="`bus-item--${audioState(audio).tone}`"
+        >
+          <div class="bus-item__head">
+            <h3>{{ audio.label }}</h3>
+            <span class="bus-state">{{ audioState(audio).label }}</span>
+          </div>
+          <p class="bus-item__desc">{{ audio.description }}</p>
+          <p class="bus-item__line">
+            <span class="bus-item__label">设备</span>
+            <span class="mono">{{ audioDevices(audio) }}</span>
+          </p>
+          <p v-if="audio.note" class="bus-item__note">{{ audio.note }}</p>
         </article>
       </div>
     </section>

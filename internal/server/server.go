@@ -60,6 +60,7 @@ type Config struct {
 	Board         board.Info
 	Temperature   func() *system.Temperature
 	Buses         func() system.Buses
+	Audio         func() system.Audio
 	Metrics       func() system.Metrics
 	ThermalStatus func() thermal.Status
 	Sensors       SensorReader
@@ -116,6 +117,9 @@ func New(cfg Config) (*Server, error) {
 	}
 	if cfg.Buses == nil {
 		cfg.Buses = system.DetectBuses
+	}
+	if cfg.Audio == nil {
+		cfg.Audio = system.DetectAudio
 	}
 	if cfg.Metrics == nil {
 		cfg.Metrics = system.ReadMetrics
@@ -522,6 +526,7 @@ func (s *Server) systemData() map[string]any {
 		"board":       s.cfg.Board,
 		"temperature": s.cfg.Temperature(),
 		"buses":       s.cfg.Buses(),
+		"audio":       s.cfg.Audio(),
 	}
 }
 

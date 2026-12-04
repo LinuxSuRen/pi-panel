@@ -1457,6 +1457,17 @@ code,
   font-size: 11px;
 }
 
+.audio-cards {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  margin: 0;
+  color: var(--color-text-2);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
 .board-card {
   padding: 20px;
   border: 1px solid var(--color-border);
