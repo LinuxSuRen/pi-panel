@@ -161,6 +161,34 @@ func TestToolsAreRegistered(t *testing.T) {
 	}
 }
 
+func TestToolReadOnlyAnnotations(t *testing.T) {
+	panel := newTestPanel(t)
+	result, err := panel.client.ListTools(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	readOnly := map[string]bool{
+		"list_switches": true, "get_switch": true, "list_sensors": true,
+		"read_sensor": true, "discover_sensors": true, "get_system_status": true,
+		"set_switch": false, "set_switch_temporary": false,
+	}
+	for _, tool := range result.Tools {
+		want, ok := readOnly[tool.Name]
+		if !ok {
+			t.Errorf("unexpected tool %q", tool.Name)
+			continue
+		}
+		got := tool.Annotations != nil && tool.Annotations.ReadOnlyHint
+		if got != want {
+			t.Errorf("%s readOnlyHint = %v, want %v", tool.Name, got, want)
+		}
+		delete(readOnly, tool.Name)
+	}
+	if len(readOnly) != 0 {
+		t.Fatalf("missing tools: %v", readOnly)
+	}
+}
+
 func TestSetSwitchByNameAndInvertedSemantics(t *testing.T) {
 	panel := newTestPanel(t)
 	if err := panel.store.SetAlias(17, "摄像头开关"); err != nil {
