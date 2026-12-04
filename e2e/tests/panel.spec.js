@@ -224,6 +224,59 @@ test('system settings configure thermal protection', async ({ page }) => {
   await expect(page.getByLabel('关机温度（°C）')).toHaveValue('85')
 })
 
+test('system settings toggle MCP immediately and retain the choice', async ({ page }) => {
+  await page.goto('/')
+  await loginWith(page, 'E2e-Passw0rd!')
+  await expectDashboard(page)
+  await page.getByRole('button', { name: '系统设置' }).click()
+  const toggle = page.getByRole('switch', { name: '启用 MCP 服务' })
+  await expect(toggle).toHaveAttribute('aria-checked', 'true')
+  await toggle.click()
+  await expect(toggle).toHaveAttribute('aria-checked', 'false')
+  expect((await page.request.post('/mcp', { data: {} })).status()).toBe(404)
+  await page.reload()
+  await expectDashboard(page)
+  await page.getByRole('button', { name: '系统设置' }).click()
+  await expect(toggle).toHaveAttribute('aria-checked', 'false')
+  await toggle.click()
+  await expect(toggle).toHaveAttribute('aria-checked', 'true')
+  expect((await page.request.post('/mcp', { data: {} })).status()).toBe(401)
+})
+
+test('system settings copy MCP configuration and provide manual fallback', async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText: async text => { window.copiedMCPConfig = text } }
+    })
+  })
+  await page.goto('/')
+  await loginWith(page, 'E2e-Passw0rd!')
+  await expectDashboard(page)
+  await page.getByRole('button', { name: '系统设置' }).click()
+  await page.getByRole('button', { name: '复制 MCP 配置 JSON' }).click()
+  await expect(page.getByText('MCP 配置已复制，请妥善保管令牌')).toBeVisible()
+  const config = JSON.parse(await page.evaluate(() => window.copiedMCPConfig))
+  const token = readFileSync(new URL('../.tmp/mcp-token', import.meta.url), 'utf8').trim()
+  expect(config).toEqual({
+    mcpServers: {
+      'pi-panel': {
+        type: 'http',
+        url: 'http://127.0.0.1:18090/mcp',
+        headers: { Authorization: `Bearer ${token}` }
+      }
+    }
+  })
+
+  await page.evaluate(() => {
+    navigator.clipboard.writeText = async () => { throw new Error('denied') }
+    document.execCommand = () => false
+  })
+  await page.getByRole('button', { name: '复制 MCP 配置 JSON' }).click()
+  await expect(page.getByText('无法自动复制，请手动复制已选中的配置')).toBeVisible()
+  await expect(page.getByLabel('请手动复制以下配置')).toHaveValue(JSON.stringify(config, null, 2))
+})
+
 test('dashboard shows host usage and managed sensors', async ({ page }) => {
   await page.route('**/api/metrics', async route => {
     await route.fulfill({

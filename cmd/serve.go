@@ -17,6 +17,7 @@ import (
 	"github.com/LinuxSuRen/pi-panel/internal/auth"
 	"github.com/LinuxSuRen/pi-panel/internal/board"
 	"github.com/LinuxSuRen/pi-panel/internal/gpio"
+	"github.com/LinuxSuRen/pi-panel/internal/mcpserver"
 	"github.com/LinuxSuRen/pi-panel/internal/scheduler"
 	"github.com/LinuxSuRen/pi-panel/internal/sensor"
 	"github.com/LinuxSuRen/pi-panel/internal/server"
@@ -30,12 +31,14 @@ import (
 )
 
 type serveOptions struct {
-	listen  string
-	dataDir string
-	chip    string
-	backend string
-	debug   bool
-	sso     ssoOptions
+	listen   string
+	dataDir  string
+	chip     string
+	backend  string
+	debug    bool
+	mcp      bool
+	mcpToken string
+	sso      ssoOptions
 }
 
 type ssoOptions struct {
@@ -64,6 +67,8 @@ func newServeCmd(info BuildInfo) *cobra.Command {
 	flags.StringVar(&opts.chip, "chip", "gpiochip0", "GPIO 字符设备名称")
 	flags.StringVar(&opts.backend, "backend", "auto", "GPIO 后端：auto、native 或 mock")
 	flags.BoolVar(&opts.debug, "debug", false, "输出调试日志")
+	flags.BoolVar(&opts.mcp, "mcp", true, "启用 MCP 服务（Streamable HTTP，位于 /mcp）")
+	flags.StringVar(&opts.mcpToken, "mcp-token", envOrDefault("PI_PANEL_MCP_TOKEN", ""), "MCP 访问令牌；留空时自动生成并保存到数据目录")
 	flags.StringVar(&opts.sso.issuer, "sso-issuer", envOrDefault("PI_PANEL_SSO_ISSUER", ""), "home-gate 的 issuer 地址，例如 http://raspberrypi.local")
 	flags.StringVar(&opts.sso.clientID, "sso-client-id", envOrDefault("PI_PANEL_SSO_CLIENT_ID", ""), "OIDC 客户端 ID")
 	flags.StringVar(&opts.sso.clientSecret, "sso-client-secret", envOrDefault("PI_PANEL_SSO_CLIENT_SECRET", ""), "OIDC 客户端密钥，建议用环境变量提供")
@@ -96,6 +101,17 @@ func runServe(ctx context.Context, info BuildInfo, opts *serveOptions) error {
 	}
 	if err := ensureAdmin(st, opts.dataDir); err != nil {
 		return err
+	}
+
+	var mcpToken, mcpTokenPath string
+	if opts.mcp {
+		mcpToken, mcpTokenPath, err = mcpserver.ResolveToken(opts.dataDir, opts.mcpToken)
+		if err != nil {
+			return fmt.Errorf("准备 MCP 访问令牌: %w", err)
+		}
+		if mcpTokenPath != "" {
+			slog.Info("MCP 访问令牌已就绪", "path", mcpTokenPath)
+		}
 	}
 
 	controller, err := openController(opts.backend, opts.chip)
@@ -160,6 +176,7 @@ func runServe(ctx context.Context, info BuildInfo, opts *serveOptions) error {
 		Board:         board.Detect(),
 		ThermalStatus: thermalMonitorStatus(thermalMonitor),
 		OneWire:       oneWire,
+		MCPToken:      mcpToken,
 		StartedAt:     time.Now(),
 	})
 	if err != nil {
@@ -191,7 +208,11 @@ func runServe(ctx context.Context, info BuildInfo, opts *serveOptions) error {
 		"url", fmt.Sprintf("http://127.0.0.1:%d", port),
 		"backend", controller.Name(),
 		"data", opts.dataDir,
+		"mcp", opts.mcp && st.Settings().MCP.Enabled,
 	)
+	if opts.mcp && st.Settings().MCP.Enabled {
+		slog.Info("MCP 服务已启用", "url", fmt.Sprintf("http://127.0.0.1:%d/mcp", port), "auth", "Authorization: Bearer <token>")
+	}
 
 	select {
 	case <-runCtx.Done():
