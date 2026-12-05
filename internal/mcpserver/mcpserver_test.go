@@ -153,7 +153,7 @@ func TestToolsAreRegistered(t *testing.T) {
 	}
 	for _, want := range []string{
 		"list_switches", "get_switch", "set_switch", "set_switch_temporary",
-		"list_sensors", "read_sensor", "discover_sensors", "get_system_status",
+		"list_sensors", "read_sensor", "discover_sensors", "get_system_status", "get_system_time", "reboot_system", "shutdown_system",
 	} {
 		if !names[want] {
 			t.Errorf("tool %q is not registered", want)
@@ -169,8 +169,8 @@ func TestToolReadOnlyAnnotations(t *testing.T) {
 	}
 	readOnly := map[string]bool{
 		"list_switches": true, "get_switch": true, "list_sensors": true,
-		"read_sensor": true, "discover_sensors": true, "get_system_status": true,
-		"set_switch": false, "set_switch_temporary": false,
+		"read_sensor": true, "discover_sensors": true, "get_system_status": true, "get_system_time": true,
+		"set_switch": false, "set_switch_temporary": false, "reboot_system": false, "shutdown_system": false,
 	}
 	for _, tool := range result.Tools {
 		want, ok := readOnly[tool.Name]
@@ -301,10 +301,30 @@ func TestSystemStatusTool(t *testing.T) {
 	if status.Hostname != "pi-test" || status.Backend != "mock" {
 		t.Fatalf("system status = %+v", status)
 	}
+
 	if status.Temperature == nil || status.Temperature.Celsius != 42.8 {
 		t.Fatalf("temperature = %+v", status.Temperature)
 	}
 	if status.Metrics.CPUPercent != 12.5 || !status.Buses.I2C.Enabled {
 		t.Fatalf("metrics/buses = %+v", status)
+	}
+}
+
+func TestSystemTimeTool(t *testing.T) {
+	panel := newTestPanel(t)
+	before := time.Now().Add(-time.Second)
+	got := callTool[systemTime](t, panel.client, "get_system_time", nil)
+	after := time.Now().Add(time.Second)
+	parsed, err := time.Parse(time.RFC3339, got.Time)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if parsed.Before(before) || parsed.After(after) {
+		t.Fatalf("system time = %v, want between %v and %v", parsed, before, after)
+	}
+	_, offset := parsed.Zone()
+	name, _ := time.Now().Zone()
+	if got.TimeZone != name || got.UTCOffsetSeconds != offset {
+		t.Fatalf("system time zone = %+v, want %s and %d", got, name, offset)
 	}
 }

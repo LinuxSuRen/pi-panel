@@ -155,10 +155,12 @@ func runServe(ctx context.Context, info BuildInfo, opts *serveOptions) error {
 	// Only real hardware configures the boot overlay. The mock backend leaves
 	// a nil manager so developer machines never touch /boot.
 	var oneWire server.OneWireManager
+	var powerAction func(context.Context, string, string) error
 	if opts.backend != "mock" {
 		manager := &w1.Manager{}
 		syncOneWire(manager, st)
 		oneWire = manager
+		powerAction = system.Power
 	}
 
 	srv, err := server.New(server.Config{
@@ -176,6 +178,7 @@ func runServe(ctx context.Context, info BuildInfo, opts *serveOptions) error {
 		Board:         board.Detect(),
 		ThermalStatus: thermalMonitorStatus(thermalMonitor),
 		OneWire:       oneWire,
+		PowerAction:   powerAction,
 		MCPToken:      mcpToken,
 		StartedAt:     time.Now(),
 	})
