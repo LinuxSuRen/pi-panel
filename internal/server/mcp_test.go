@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/LinuxSuRen/pi-panel/internal/auth"
+	"github.com/LinuxSuRen/pi-panel/internal/bluetooth"
 	"github.com/LinuxSuRen/pi-panel/internal/store"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -18,6 +19,39 @@ import (
 type bearerTransport struct {
 	token string
 	base  http.RoundTripper
+}
+
+func TestMCPBluetoothSwitchSharesDashboardState(t *testing.T) {
+	device := bluetooth.Device{ID: "112233445566", Name: "Fan", Address: "sample-address", Serial: "12345678FA0001", MAC: "112233445566"}
+	fake := &fakeBluetooth{}
+	env := newTestEnvWithHardware(t, noopOneWire{}, fake)
+	if err := env.store.AddBluetoothDevice(device); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	client := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "1"}, nil)
+	session, err := client.Connect(ctx, &mcp.StreamableClientTransport{
+		Endpoint:             env.server.URL + "/mcp",
+		HTTPClient:           &http.Client{Transport: &bearerTransport{token: testMCPToken}},
+		MaxRetries:           -1,
+		DisableStandaloneSSE: true,
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	result, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "set_bluetooth_switch", Arguments: map[string]any{"id": device.ID, "on": true},
+	})
+	if err != nil || result.IsError || !fake.on {
+		t.Fatalf("Bluetooth MCP set: result=%+v err=%v", result, err)
+	}
+	env.login(t, initialPassword)
+	env.do(t, http.MethodPut, "/api/password", map[string]string{"current_password": initialPassword, "new_password": changedPassword})
+	if status, body := env.do(t, http.MethodGet, "/api/dashboard", nil); status != http.StatusOK || !strings.Contains(string(body), `"type":"midea_fan","on":true`) {
+		t.Fatalf("dashboard did not reflect MCP control: %d %s", status, body)
+	}
 }
 
 func TestMCPSettingsToggle(t *testing.T) {

@@ -19,6 +19,15 @@ const ERROR_MESSAGES = {
   sensor_invalid: '传感器配置不正确，请检查名称、型号和 GPIO 引脚',
   sensor_missing: '传感器不存在或已被删除',
   sensor_conflict: '传感器名称已被使用',
+  bluetooth_unavailable: '服务端蓝牙不可用，请检查适配器、蓝牙服务和权限',
+  bluetooth_not_found: '未找到设备，请重新扫描并确认设备可用',
+  bluetooth_unsupported: '该蓝牙设备不支持此操作',
+  bluetooth_unsafe_settings: '空调当前设置无法安全还原，未发送开关指令',
+  bluetooth_conflict: '该蓝牙设备已添加',
+  bluetooth_invalid: '蓝牙设备信息或名称不正确',
+  bluetooth_pair_required: '请先在面板中完成蓝牙配对',
+  bluetooth_pair_busy: '已有蓝牙配对正在进行',
+  bluetooth_failed: '蓝牙操作失败，请确认设备可用并重试',
   not_found: '请求的资源不存在',
   forbidden_origin: '请求来源校验失败，请刷新页面后重试',
   internal: '服务内部错误，请稍后重试',
@@ -35,9 +44,9 @@ export class ApiError extends Error {
   }
 }
 
-async function request(path, { method = 'GET', body } = {}) {
+async function request(path, { method = 'GET', body, timeout = TIMEOUT_MS } = {}) {
   const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), TIMEOUT_MS)
+  const timer = setTimeout(() => controller.abort(), timeout)
   let response
   try {
     response = await fetch(path, {
@@ -67,6 +76,54 @@ async function request(path, { method = 'GET', body } = {}) {
     throw new ApiError(code || (response.status === 401 ? 'unauthorized' : 'internal'), response.status)
   }
   return payload ? payload.data : null
+}
+
+export function getBluetoothDevices() {
+  return request('/api/bluetooth/devices')
+}
+
+export function scanBluetoothDevices() {
+  return request('/api/bluetooth/scan', { method: 'POST', body: {}, timeout: 90000 })
+}
+
+export function discoverBluetoothDevices() {
+  return request('/api/bluetooth/discover', { method: 'POST', body: {}, timeout: 90000 })
+}
+
+export function startBluetoothPairing(id, name) {
+  return request('/api/bluetooth/pairings', { method: 'POST', body: { id, name } })
+}
+
+export function getBluetoothPairing(id) {
+  return request(`/api/bluetooth/pairings/${encodeURIComponent(id)}`)
+}
+
+export function replyBluetoothPairing(id, promptId, value) {
+  return request(`/api/bluetooth/pairings/${encodeURIComponent(id)}/reply`, {
+    method: 'POST', body: { prompt_id: promptId, value }
+  })
+}
+
+export function cancelBluetoothPairing(id) {
+  return request(`/api/bluetooth/pairings/${encodeURIComponent(id)}`, { method: 'DELETE' })
+}
+
+export function addBluetoothDevice(id, name) {
+  return request('/api/bluetooth/devices', { method: 'POST', body: { id, name }, timeout: 90000 })
+}
+
+export function deleteBluetoothDevice(id) {
+  return request(`/api/bluetooth/devices/${encodeURIComponent(id)}`, { method: 'DELETE' })
+}
+
+export function getBluetoothStatus(id) {
+  return request(`/api/bluetooth/devices/${encodeURIComponent(id)}/status`, { timeout: 90000 })
+}
+
+export function setBluetoothPower(id, power) {
+  return request(`/api/bluetooth/devices/${encodeURIComponent(id)}/power`, {
+    method: 'PUT', body: { power }, timeout: 90000
+  })
 }
 
 export function login(username, password) {

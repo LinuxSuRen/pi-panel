@@ -6,10 +6,12 @@ const props = defineProps({
   metrics: { type: Object, default: null },
   gpios: { type: Array, default: () => [] },
   sensors: { type: Object, default: () => ({}) },
+  bluetoothSwitches: { type: Array, default: () => [] },
+  bluetoothPending: { type: Object, default: () => ({}) },
   live: { type: Boolean, default: false },
   lastUpdate: { type: String, default: '' }
 })
-const emit = defineEmits(['toggle', 'navigate'])
+const emit = defineEmits(['toggle', 'navigate', 'bluetooth-update'])
 
 const temperature = computed(() => props.system && props.system.temperature)
 const modelLabel = computed(() =>
@@ -159,14 +161,14 @@ function gpioLabel(gpio) {
       <div class="panel-card__head">
         <div>
           <h2>电子开关</h2>
-          <p class="muted">已命名或操作过的设备，开关按引脚的电平语义显示，关闭状态也可直接打开。</p>
+          <p class="muted">GPIO 和蓝牙开关。蓝牙显示上次读取的状态，可手动刷新。</p>
         </div>
         <button class="btn btn--ghost btn--sm" type="button" @click="emit('navigate', 'gpio')">
           管理 GPIO
         </button>
       </div>
 
-      <div v-if="!switchGPIOs.length" class="dashboard-empty">
+      <div v-if="!switchGPIOs.length && !bluetoothSwitches.length" class="dashboard-empty">
         <p>还没有电子开关。给 GPIO 设置别名或切换过电平后，就会显示在这里。</p>
         <button class="btn btn--primary btn--sm" type="button" @click="emit('navigate', 'gpio')">
           管理 GPIO
@@ -194,6 +196,25 @@ function gpioLabel(gpio) {
             <span class="switch__track"><span class="switch__thumb"></span></span>
             <span class="switch__text">{{ isOn(gpio) ? '已开启' : '已关闭' }}</span>
           </button>
+        </article>
+        <article v-for="device in bluetoothSwitches" :key="device.id" class="switch-row" :class="{ 'switch-row--on': device.on === true }">
+          <div class="switch-row__info">
+            <strong>{{ device.name }}</strong>
+            <span>蓝牙 · {{ device.error || (device.on == null ? '状态未知' : `上次读取：${device.on ? '已开启' : '已关闭'}`) }}</span>
+            <span v-if="device.observed_at">读取时间：{{ new Date(device.observed_at).toLocaleString('zh-CN') }}</span>
+            <span v-if="device.type === 'midea_ac'">空调开关可能影响无法读取的高级设置</span>
+          </div>
+          <div class="sensor-row__actions">
+            <button class="btn btn--ghost btn--sm" type="button" :disabled="bluetoothPending[device.id]" @click="emit('bluetooth-update', device)">读取状态</button>
+            <button v-if="device.on == null" class="btn btn--ghost btn--sm" type="button" :disabled="bluetoothPending[device.id]" @click="emit('bluetooth-update', device, true)">开启</button>
+            <button v-if="device.on == null" class="btn btn--ghost btn--sm" type="button" :disabled="bluetoothPending[device.id]" @click="emit('bluetooth-update', device, false)">关闭</button>
+            <button v-else class="switch" type="button" role="switch" :disabled="bluetoothPending[device.id]"
+              :aria-label="`${device.on ? '关闭' : '打开'} ${device.name}`" :aria-checked="device.on ? 'true' : 'false'"
+              @click="emit('bluetooth-update', device, !device.on)">
+              <span class="switch__track"><span class="switch__thumb"></span></span>
+              <span class="switch__text">{{ device.on ? '已开启' : '已关闭' }}</span>
+            </button>
+          </div>
         </article>
       </div>
     </section>
