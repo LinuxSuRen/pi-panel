@@ -19,9 +19,11 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/LinuxSuRen/pi-panel/internal/auth"
+	"github.com/LinuxSuRen/pi-panel/internal/bluetooth"
 	"github.com/LinuxSuRen/pi-panel/internal/board"
 	"github.com/LinuxSuRen/pi-panel/internal/gpio"
 	"github.com/LinuxSuRen/pi-panel/internal/mcpserver"
@@ -67,6 +69,7 @@ type Config struct {
 	Sensors       SensorReader
 	OneWire       OneWireManager
 	PowerAction   func(context.Context, string, string) error
+	Bluetooth     bluetooth.Controller
 	// MCPToken enables the MCP endpoint at /mcp when non-empty. Requests must
 	// send it as an "Authorization: Bearer <token>" header.
 	MCPToken  string
@@ -93,12 +96,16 @@ func (noopOneWire) Status() w1.Info    { return w1.Info{} }
 
 // Server serves the panel API and UI.
 type Server struct {
-	cfg       Config
-	mux       *http.ServeMux
-	limiter   *loginLimiter
-	dummyHash string
-	mcp       http.Handler
-	power     *powerRequests
+	cfg                 Config
+	mux                 *http.ServeMux
+	limiter             *loginLimiter
+	dummyHash           string
+	mcp                 http.Handler
+	power               *powerRequests
+	bluetoothMu         sync.Mutex
+	bluetoothCandidates map[string]bluetooth.Candidate
+	bluetoothPairing    *bluetoothPairing
+	bluetoothStates     map[string]mcpserver.BluetoothSwitch
 }
 
 // New validates cfg and registers every route.
@@ -133,6 +140,9 @@ func New(cfg Config) (*Server, error) {
 	if cfg.OneWire == nil {
 		cfg.OneWire = noopOneWire{}
 	}
+	if cfg.Bluetooth == nil {
+		cfg.Bluetooth = bluetooth.NewController()
+	}
 	s := &Server{
 		cfg:     cfg,
 		mux:     http.NewServeMux(),
@@ -146,17 +156,20 @@ func New(cfg Config) (*Server, error) {
 	}
 	if cfg.MCPToken != "" {
 		mcpSrv, err := mcpserver.New(mcpserver.Config{
-			Store:        cfg.Store,
-			GPIO:         cfg.GPIO,
-			Sensors:      cfg.Sensors,
-			Temperature:  cfg.Temperature,
-			Buses:        cfg.Buses,
-			Metrics:      cfg.Metrics,
-			Hostname:     cfg.Hostname,
-			Model:        cfg.Model,
-			Version:      cfg.Version,
-			StartedAt:    cfg.StartedAt,
-			RequestPower: s.power.create,
+			Store:             cfg.Store,
+			GPIO:              cfg.GPIO,
+			Sensors:           cfg.Sensors,
+			Temperature:       cfg.Temperature,
+			Buses:             cfg.Buses,
+			Metrics:           cfg.Metrics,
+			Hostname:          cfg.Hostname,
+			Model:             cfg.Model,
+			Version:           cfg.Version,
+			StartedAt:         cfg.StartedAt,
+			RequestPower:      s.power.create,
+			BluetoothSwitches: s.bluetoothSwitches,
+			BluetoothStatus:   s.readBluetoothSwitch,
+			BluetoothSet:      s.setBluetoothSwitch,
 		})
 		if err != nil {
 			return nil, fmt.Errorf("create mcp server: %w", err)
@@ -189,6 +202,17 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/sensors", s.requireAuth(s.handleCreateSensor))
 	s.mux.HandleFunc("PUT /api/sensors/{id}", s.requireAuth(s.handleUpdateSensor))
 	s.mux.HandleFunc("DELETE /api/sensors/{id}", s.requireAuth(s.handleDeleteSensor))
+	s.mux.HandleFunc("GET /api/bluetooth/devices", s.requireAuth(s.handleBluetoothDevices))
+	s.mux.HandleFunc("POST /api/bluetooth/scan", s.requireAuth(s.handleBluetoothScan))
+	s.mux.HandleFunc("POST /api/bluetooth/discover", s.requireAuth(s.handleBluetoothDiscover))
+	s.mux.HandleFunc("POST /api/bluetooth/pairings", s.requireAuth(s.handleBluetoothPairStart))
+	s.mux.HandleFunc("GET /api/bluetooth/pairings/{id}", s.requireAuth(s.handleBluetoothPairStatus))
+	s.mux.HandleFunc("POST /api/bluetooth/pairings/{id}/reply", s.requireAuth(s.handleBluetoothPairReply))
+	s.mux.HandleFunc("DELETE /api/bluetooth/pairings/{id}", s.requireAuth(s.handleBluetoothPairCancel))
+	s.mux.HandleFunc("POST /api/bluetooth/devices", s.requireAuth(s.handleBluetoothAdd))
+	s.mux.HandleFunc("DELETE /api/bluetooth/devices/{id}", s.requireAuth(s.handleBluetoothDelete))
+	s.mux.HandleFunc("GET /api/bluetooth/devices/{id}/status", s.requireAuth(s.handleBluetoothStatus))
+	s.mux.HandleFunc("PUT /api/bluetooth/devices/{id}/power", s.requireAuth(s.handleBluetoothPower))
 	s.mux.HandleFunc("GET /api/gpios", s.requireAuth(s.handleListGPIO))
 	s.mux.HandleFunc("PUT /api/gpios/{pin}", s.requireAuth(s.handleSetPinConfig))
 	s.mux.HandleFunc("PUT /api/gpios/{pin}/level", s.requireAuth(s.handleSetLevel))
@@ -543,20 +567,22 @@ func (s *Server) handleSystem(w http.ResponseWriter, _ *http.Request) {
 
 // dashboardSnapshot is one consistent set of live data for the overview page.
 type dashboardSnapshot struct {
-	System  map[string]any `json:"system"`
-	Metrics system.Metrics `json:"metrics"`
-	GPIOs   []gpioView     `json:"gpios"`
-	Sensors map[string]any `json:"sensors"`
-	At      time.Time      `json:"at"`
+	System            map[string]any              `json:"system"`
+	Metrics           system.Metrics              `json:"metrics"`
+	GPIOs             []gpioView                  `json:"gpios"`
+	BluetoothSwitches []mcpserver.BluetoothSwitch `json:"bluetooth_switches"`
+	Sensors           map[string]any              `json:"sensors"`
+	At                time.Time                   `json:"at"`
 }
 
 func (s *Server) dashboardSnapshot() dashboardSnapshot {
 	return dashboardSnapshot{
-		System:  s.systemData(),
-		Metrics: s.cfg.Metrics(),
-		GPIOs:   s.gpioViews(),
-		Sensors: s.sensorData(),
-		At:      time.Now().UTC(),
+		System:            s.systemData(),
+		Metrics:           s.cfg.Metrics(),
+		GPIOs:             s.gpioViews(),
+		BluetoothSwitches: s.bluetoothSwitches(),
+		Sensors:           s.sensorData(),
+		At:                time.Now().UTC(),
 	}
 }
 

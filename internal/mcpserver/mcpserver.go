@@ -21,8 +21,8 @@ import (
 )
 
 const (
-	instructions = "pi-panel 是树莓派设备管理面板。使用 list_switches 查看电子开关（别名、GPIO、物理引脚和当前状态），" +
-		"使用 set_switch 按别名或 GPIO 打开/关闭设备，使用 list_sensors 或 read_sensor 读取 DS18B20 温度，" +
+	instructions = "pi-panel 是树莓派设备管理面板。使用 list_switches 查看 GPIO 和蓝牙电子开关；蓝牙状态是上次读取的结果，null 为未知。" +
+		"使用 get_bluetooth_switch 和 set_bluetooth_switch 按蓝牙设备 ID 读取或控制，使用 set_switch 按别名或 GPIO 打开/关闭设备，使用 list_sensors 或 read_sensor 读取 DS18B20 温度，" +
 		"使用 get_system_status 查看 SoC 温度、CPU、内存和磁盘，使用 get_system_time 查看系统时间。使用 reboot_system 或 shutdown_system 请求本机重启或关机，并在面板确认页面输入密码。设备状态中的 on 已按“低电平开启”反相语义换算，" +
 		"level 始终是物理电平。"
 	defaultTemporaryMinutes = 10
@@ -37,17 +37,20 @@ type SensorReader interface {
 
 // Config wires the MCP server to the panel's shared state.
 type Config struct {
-	Store        *store.Store
-	GPIO         gpio.Controller
-	Sensors      SensorReader
-	Temperature  func() *system.Temperature
-	Buses        func() system.Buses
-	Metrics      func() system.Metrics
-	Hostname     string
-	Model        string
-	Version      string
-	StartedAt    time.Time
-	RequestPower func(action string) (string, error)
+	Store             *store.Store
+	GPIO              gpio.Controller
+	Sensors           SensorReader
+	Temperature       func() *system.Temperature
+	Buses             func() system.Buses
+	Metrics           func() system.Metrics
+	Hostname          string
+	Model             string
+	Version           string
+	StartedAt         time.Time
+	RequestPower      func(action string) (string, error)
+	BluetoothSwitches func() []BluetoothSwitch
+	BluetoothStatus   func(context.Context, string) (bool, error)
+	BluetoothSet      func(context.Context, string, bool) (bool, error)
 }
 
 // Server registers the MCP tools and serves the Streamable HTTP transport.
@@ -116,7 +119,7 @@ func (s *Server) registerTools() {
 	mcp.AddTool(s.server, &mcp.Tool{
 		Name:        "list_switches",
 		Title:       "列出电子开关",
-		Description: "列出所有可控 GPIO 开关及其别名、物理引脚、物理电平、设备开关状态和临时开启到期时间。",
+		Description: "列出 GPIO 开关，以及 bluetooth_switches 中支持开关的蓝牙设备。蓝牙状态为上次读取结果，null 表示未知。",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
 	}, s.listSwitches)
 	mcp.AddTool(s.server, &mcp.Tool{
@@ -130,6 +133,15 @@ func (s *Server) registerTools() {
 		Title:       "打开或关闭电子开关",
 		Description: "按别名（name）或 BCM GPIO 编号（pin）打开或关闭设备。会自动处理“低电平开启”的反相语义，并取消该引脚上已有的临时开启定时器。",
 	}, s.setSwitch)
+	mcp.AddTool(s.server, &mcp.Tool{
+		Name: "get_bluetooth_switch", Title: "读取蓝牙开关",
+		Description: "按 list_switches 返回的设备 ID 实时读取蓝牙开关状态。",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
+	}, s.getBluetoothSwitch)
+	mcp.AddTool(s.server, &mcp.Tool{
+		Name: "set_bluetooth_switch", Title: "控制蓝牙开关",
+		Description: "按设备 ID 打开或关闭蓝牙开关；空调可能影响无法读取的高级设置。",
+	}, s.setBluetoothSwitch)
 	mcp.AddTool(s.server, &mcp.Tool{
 		Name:        "set_switch_temporary",
 		Title:       "临时打开电子开关",
@@ -192,7 +204,31 @@ type switchInfo struct {
 }
 
 type switchList struct {
-	Switches []switchInfo `json:"switches"`
+	Switches          []switchInfo      `json:"switches"`
+	BluetoothSwitches []BluetoothSwitch `json:"bluetooth_switches"`
+}
+
+type BluetoothSwitch struct {
+	ID         string     `json:"id"`
+	Name       string     `json:"name"`
+	Type       string     `json:"type"`
+	On         *bool      `json:"on" jsonschema:"上次读取的开关状态，null 表示未知"`
+	ObservedAt *time.Time `json:"observed_at,omitempty"`
+	Error      string     `json:"error,omitempty"`
+}
+
+type bluetoothSwitchRef struct {
+	ID string `json:"id" jsonschema:"蓝牙设备 ID"`
+}
+
+type bluetoothSwitchInput struct {
+	ID string `json:"id" jsonschema:"蓝牙设备 ID"`
+	On bool   `json:"on" jsonschema:"true 打开，false 关闭"`
+}
+
+type bluetoothSwitchResult struct {
+	ID string `json:"id"`
+	On bool   `json:"on"`
 }
 
 type switchRef struct {
@@ -287,11 +323,30 @@ func (s *Server) getSystemTime(_ context.Context, _ *mcp.CallToolRequest, _ stru
 }
 
 func (s *Server) listSwitches(_ context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, switchList, error) {
-	out := switchList{Switches: make([]switchInfo, 0)}
+	out := switchList{Switches: make([]switchInfo, 0), BluetoothSwitches: []BluetoothSwitch{}}
 	for _, pin := range board.Pins() {
 		out.Switches = append(out.Switches, s.switchInfo(pin.BCM))
 	}
+	if s.cfg.BluetoothSwitches != nil {
+		out.BluetoothSwitches = s.cfg.BluetoothSwitches()
+	}
 	return nil, out, nil
+}
+
+func (s *Server) getBluetoothSwitch(ctx context.Context, _ *mcp.CallToolRequest, input bluetoothSwitchRef) (*mcp.CallToolResult, bluetoothSwitchResult, error) {
+	if s.cfg.BluetoothStatus == nil {
+		return nil, bluetoothSwitchResult{}, errors.New("蓝牙开关不可用")
+	}
+	on, err := s.cfg.BluetoothStatus(ctx, input.ID)
+	return nil, bluetoothSwitchResult{ID: input.ID, On: on}, err
+}
+
+func (s *Server) setBluetoothSwitch(ctx context.Context, _ *mcp.CallToolRequest, input bluetoothSwitchInput) (*mcp.CallToolResult, bluetoothSwitchResult, error) {
+	if s.cfg.BluetoothSet == nil {
+		return nil, bluetoothSwitchResult{}, errors.New("蓝牙开关不可用")
+	}
+	on, err := s.cfg.BluetoothSet(ctx, input.ID, input.On)
+	return nil, bluetoothSwitchResult{ID: input.ID, On: on}, err
 }
 
 func (s *Server) getSwitch(_ context.Context, _ *mcp.CallToolRequest, input switchRef) (*mcp.CallToolResult, switchInfo, error) {

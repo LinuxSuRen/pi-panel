@@ -16,6 +16,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/LinuxSuRen/pi-panel/internal/bluetooth"
 	"github.com/LinuxSuRen/pi-panel/internal/board"
 	"github.com/LinuxSuRen/pi-panel/internal/sensor"
 	"github.com/LinuxSuRen/pi-panel/internal/settings"
@@ -49,7 +50,9 @@ var (
 	// ErrSensorInvalid means the sensor definition is not usable.
 	ErrSensorInvalid = errors.New("传感器配置不正确")
 	// ErrSensorConflict means another sensor already uses the same name.
-	ErrSensorConflict = errors.New("传感器名称已被使用")
+	ErrSensorConflict    = errors.New("传感器名称已被使用")
+	ErrBluetoothMissing  = errors.New("蓝牙设备不存在")
+	ErrBluetoothConflict = errors.New("蓝牙设备已添加")
 )
 
 // Admin is the single administrator account of the panel.
@@ -70,12 +73,13 @@ type PinState struct {
 
 // Data is the on-disk document.
 type Data struct {
-	Version  int               `json:"version"`
-	Admin    *Admin            `json:"admin,omitempty"`
-	Pins     map[int]PinState  `json:"pins"`
-	Tasks    []task.Task       `json:"tasks,omitempty"`
-	Settings settings.Settings `json:"settings,omitempty"`
-	Sensors  []sensor.Config   `json:"sensors,omitempty"`
+	Version          int                `json:"version"`
+	Admin            *Admin             `json:"admin,omitempty"`
+	Pins             map[int]PinState   `json:"pins"`
+	Tasks            []task.Task        `json:"tasks,omitempty"`
+	Settings         settings.Settings  `json:"settings,omitempty"`
+	Sensors          []sensor.Config    `json:"sensors,omitempty"`
+	BluetoothDevices []bluetooth.Device `json:"bluetooth_devices,omitempty"`
 }
 
 // Store guards the panel document and writes it atomically.
@@ -442,6 +446,41 @@ func (s *Store) Sensors() []sensor.Config {
 	return append([]sensor.Config(nil), s.data.Sensors...)
 }
 
+// BluetoothDevices returns a copy of the configured Bluetooth devices.
+func (s *Store) BluetoothDevices() []bluetooth.Device {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return append([]bluetooth.Device(nil), s.data.BluetoothDevices...)
+}
+
+func (s *Store) AddBluetoothDevice(device bluetooth.Device) error {
+	device.Name = strings.TrimSpace(device.Name)
+	if err := bluetooth.Validate(device); err != nil {
+		return err
+	}
+	return s.update(func(d *Data) error {
+		for _, existing := range d.BluetoothDevices {
+			if existing.ID == device.ID {
+				return ErrBluetoothConflict
+			}
+		}
+		d.BluetoothDevices = append(d.BluetoothDevices, device)
+		return nil
+	})
+}
+
+func (s *Store) DeleteBluetoothDevice(id string) error {
+	return s.update(func(d *Data) error {
+		for i, device := range d.BluetoothDevices {
+			if device.ID == id {
+				d.BluetoothDevices = append(d.BluetoothDevices[:i], d.BluetoothDevices[i+1:]...)
+				return nil
+			}
+		}
+		return ErrBluetoothMissing
+	})
+}
+
 // AddSensor validates and stores a new sensor. An empty ID is generated.
 func (s *Store) AddSensor(value sensor.Config) (sensor.Config, error) {
 	stored, err := sensor.Normalize(value)
@@ -559,6 +598,7 @@ func (d Data) clone() Data {
 	}
 	out.Tasks = append([]task.Task(nil), d.Tasks...)
 	out.Sensors = append([]sensor.Config(nil), d.Sensors...)
+	out.BluetoothDevices = append([]bluetooth.Device(nil), d.BluetoothDevices...)
 	return out
 }
 

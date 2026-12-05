@@ -2,6 +2,8 @@
 import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 import {
   getDashboard,
+  getBluetoothStatus,
+  setBluetoothPower,
   getGPIOs,
   getMe,
   getMetrics,
@@ -23,6 +25,7 @@ import PinSettingsDialog from './components/PinSettingsDialog.vue'
 import TaskView from './components/TaskView.vue'
 import SystemSettingsView from './components/SystemSettingsView.vue'
 import ToastStack from './components/ToastStack.vue'
+import BluetoothView from './components/BluetoothView.vue'
 
 const PIN_TAB_KEY = 'pi-panel.pin-tab'
 const SSO_ATTEMPT_KEY = 'pi-panel.sso-attempt'
@@ -35,6 +38,8 @@ const system = ref(null)
 const metrics = ref(null)
 const gpios = ref([])
 const sensors = ref({})
+const bluetoothSwitches = ref([])
+const bluetoothPending = ref({})
 const loading = ref(false)
 const loadError = ref('')
 const view = ref('dashboard')
@@ -60,6 +65,7 @@ const navItems = [
   { key: 'dashboard', label: '首页' },
   { key: 'gpio', label: 'GPIO 管理' },
   { key: 'sensors', label: '传感器' },
+  { key: 'bluetooth', label: '蓝牙设备' },
   { key: 'board', label: 'GPIO 布局' },
   { key: 'tasks', label: '定时任务' },
   { key: 'settings', label: '系统设置' }
@@ -186,6 +192,8 @@ async function loadPanel() {
     gpios.value = Array.isArray(list) ? list : []
     sensors.value = sensorPayload || {}
     metrics.value = usage || null
+    const dashboard = await getDashboard()
+    bluetoothSwitches.value = dashboard?.bluetooth_switches || []
   } catch (error) {
     if (!handleAuthError(error)) loadError.value = error.message
   } finally {
@@ -198,8 +206,31 @@ function applySnapshot(snapshot) {
   if (snapshot.system && typeof snapshot.system === 'object') system.value = snapshot.system
   if (Array.isArray(snapshot.gpios)) gpios.value = snapshot.gpios
   if (snapshot.sensors && typeof snapshot.sensors === 'object') sensors.value = snapshot.sensors
+  if (Array.isArray(snapshot.bluetooth_switches)) bluetoothSwitches.value = snapshot.bluetooth_switches
   if (snapshot.metrics && typeof snapshot.metrics === 'object') metrics.value = snapshot.metrics
   lastSnapshotAt.value = snapshot.at || new Date().toISOString()
+}
+
+async function updateBluetoothSwitch(device, on) {
+  if (bluetoothPending.value[device.id]) return
+  bluetoothPending.value = { ...bluetoothPending.value, [device.id]: true }
+  try {
+    const result = on === undefined
+      ? await getBluetoothStatus(device.id)
+      : await setBluetoothPower(device.id, on)
+    bluetoothSwitches.value = bluetoothSwitches.value.map(item =>
+      item.id === device.id ? { ...item, on: result.power, observed_at: new Date().toISOString(), error: '' } : item
+    )
+  } catch (error) {
+    bluetoothSwitches.value = bluetoothSwitches.value.map(item =>
+      item.id === device.id ? { ...item, on: null, error: '读取或控制失败' } : item
+    )
+    if (!handleAuthError(error)) notify(error.message, 'error')
+  } finally {
+    const next = { ...bluetoothPending.value }
+    delete next[device.id]
+    bluetoothPending.value = next
+  }
 }
 
 function startStream() {
@@ -461,9 +492,12 @@ function handlePinSaved(updated) {
         :metrics="metrics"
         :gpios="gpios"
         :sensors="sensors"
+        :bluetooth-switches="bluetoothSwitches"
+        :bluetooth-pending="bluetoothPending"
         :live="streamLive"
         :last-update="lastSnapshotAt"
         @toggle="togglePin"
+        @bluetooth-update="updateBluetoothSwitch"
         @navigate="view = $event"
       />
 
@@ -473,6 +507,11 @@ function handlePinSaved(updated) {
         :gpios="gpios"
         @auth-error="handleAuthError"
         @reload="loadPanel"
+      />
+
+      <BluetoothView
+        v-else-if="view === 'bluetooth'"
+        @auth-error="handleAuthError"
       />
 
       <TaskView

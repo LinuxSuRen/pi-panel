@@ -1977,6 +1977,22 @@ button.header-pin:hover {
   gap: 6px;
 }
 
+.bluetooth-name {
+  margin-top: 10px;
+  max-width: 260px;
+}
+
+@media (min-width: 761px) and (max-width: 1280px) {
+  .topbar {
+    flex-wrap: wrap;
+  }
+
+  .topbar__actions {
+    width: 100%;
+    flex-wrap: wrap;
+  }
+}
+
 .field--check {
   flex-direction: row;
   align-items: center;

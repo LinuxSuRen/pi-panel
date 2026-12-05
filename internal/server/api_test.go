@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/LinuxSuRen/pi-panel/internal/auth"
+	"github.com/LinuxSuRen/pi-panel/internal/bluetooth"
 	"github.com/LinuxSuRen/pi-panel/internal/board"
 	"github.com/LinuxSuRen/pi-panel/internal/gpio"
 	"github.com/LinuxSuRen/pi-panel/internal/sensor"
@@ -38,6 +39,10 @@ func newTestEnv(t *testing.T) *testEnv {
 }
 
 func newTestEnvWithOneWire(t *testing.T, oneWire OneWireManager) *testEnv {
+	return newTestEnvWithHardware(t, oneWire, nil)
+}
+
+func newTestEnvWithHardware(t *testing.T, oneWire OneWireManager, controller bluetooth.Controller) *testEnv {
 	t.Helper()
 	dir := t.TempDir()
 	st, err := store.Open(dir)
@@ -95,6 +100,7 @@ func newTestEnvWithOneWire(t *testing.T, oneWire OneWireManager) *testEnv {
 		},
 		Sensors:   &fakeSensorReader{devices: []sensor.Device{{Address: "28-0316a4b1c2d3", Celsius: 23.5}}},
 		OneWire:   oneWire,
+		Bluetooth: controller,
 		MCPToken:  testMCPToken,
 		StartedAt: time.Now(),
 	})

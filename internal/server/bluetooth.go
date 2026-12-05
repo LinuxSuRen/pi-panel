@@ -1,0 +1,387 @@
+package server
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/LinuxSuRen/pi-panel/internal/bluetooth"
+	"github.com/LinuxSuRen/pi-panel/internal/mcpserver"
+	"github.com/LinuxSuRen/pi-panel/internal/store"
+)
+
+func (s *Server) handleBluetoothDevices(w http.ResponseWriter, _ *http.Request) {
+	devices := s.cfg.Store.BluetoothDevices()
+	if devices == nil {
+		devices = []bluetooth.Device{}
+	}
+	writeData(w, http.StatusOK, devices)
+}
+
+func (s *Server) handleBluetoothScan(w http.ResponseWriter, r *http.Request) {
+	s.bluetoothMu.Lock()
+	s.bluetoothCandidates = nil
+	s.bluetoothMu.Unlock()
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	defer cancel()
+	devices, err := s.cfg.Bluetooth.Scan(ctx)
+	if err != nil {
+		writeBluetoothError(w, err)
+		return
+	}
+	s.writeBluetoothCandidates(w, devices)
+}
+
+func (s *Server) handleBluetoothDiscover(w http.ResponseWriter, r *http.Request) {
+	s.bluetoothMu.Lock()
+	s.bluetoothCandidates = nil
+	s.bluetoothMu.Unlock()
+	classic, ok := s.cfg.Bluetooth.(bluetooth.ClassicPairer)
+	if !ok {
+		writeBluetoothError(w, bluetooth.ErrUnavailable)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 75*time.Second)
+	defer cancel()
+	var devices []bluetooth.Candidate
+	var err error
+	if discoverer, ok := s.cfg.Bluetooth.(bluetooth.BLEDiscoverer); ok {
+		devices, err = discoverer.DiscoverBLE(ctx)
+	} else {
+		devices, err = s.cfg.Bluetooth.Scan(ctx)
+	}
+	if err != nil {
+		writeBluetoothError(w, err)
+		return
+	}
+	classicDevices, err := classic.DiscoverClassic(ctx)
+	if err != nil {
+		writeBluetoothError(w, err)
+		return
+	}
+	devices = append(devices, classicDevices...)
+	s.writeBluetoothCandidates(w, devices)
+}
+
+func (s *Server) writeBluetoothCandidates(w http.ResponseWriter, devices []bluetooth.Candidate) {
+	added := make(map[string]struct{})
+	for _, device := range s.cfg.Store.BluetoothDevices() {
+		added[device.ID] = struct{}{}
+	}
+	mideaMACs := make(map[string]bool)
+	for _, device := range devices {
+		if device.Serial != "" {
+			mideaMACs[device.MAC] = true
+		}
+	}
+	unique := make(map[string]bluetooth.Candidate)
+	for _, device := range devices {
+		if _, exists := added[device.ID]; exists || (device.Serial == "" && device.MAC != "" && mideaMACs[device.MAC]) {
+			continue
+		}
+		if previous, exists := unique[device.ID]; !exists || (previous.Type == "unknown" && device.Type != "unknown") {
+			unique[device.ID] = device
+		}
+	}
+	available := make([]bluetooth.Candidate, 0, len(unique))
+	for _, device := range unique {
+		available = append(available, device)
+	}
+	s.bluetoothMu.Lock()
+	s.bluetoothCandidates = make(map[string]bluetooth.Candidate, len(available))
+	for _, device := range available {
+		s.bluetoothCandidates[device.ID] = device
+	}
+	s.bluetoothMu.Unlock()
+	writeData(w, http.StatusOK, available)
+}
+
+func (s *Server) handleBluetoothAdd(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		ID   string `json:"id"`
+		Name string `json:"name"`
+	}
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	s.bluetoothMu.Lock()
+	candidate, found := s.bluetoothCandidates[req.ID]
+	s.bluetoothMu.Unlock()
+	if !found || candidate.Unsupported {
+		writeError(w, http.StatusNotFound, "bluetooth_not_found")
+		return
+	}
+	device := candidate.Device
+	device.Name = strings.TrimSpace(req.Name)
+	if err := bluetooth.Validate(device); err != nil {
+		writeError(w, http.StatusBadRequest, "bluetooth_invalid")
+		return
+	}
+	if _, exists := s.bluetoothDevice(device.ID); exists {
+		writeBluetoothError(w, store.ErrBluetoothConflict)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 75*time.Second)
+	defer cancel()
+	if device.Type == "midea_ac" {
+		verifier, ok := s.cfg.Bluetooth.(bluetooth.MideaVerifier)
+		if !ok {
+			writeBluetoothError(w, bluetooth.ErrUnavailable)
+			return
+		}
+		if err := verifier.VerifyMidea(ctx, device); err != nil {
+			writeBluetoothError(w, err)
+			return
+		}
+		if err := s.cfg.Store.AddBluetoothDevice(device); err != nil {
+			writeBluetoothError(w, err)
+			return
+		}
+		writeData(w, http.StatusOK, map[string]any{"device": device, "verified": true})
+		return
+	}
+	if device.Type != "" {
+		if !candidate.Paired {
+			writeError(w, http.StatusBadRequest, "bluetooth_pair_required")
+			return
+		}
+		classic, ok := s.cfg.Bluetooth.(bluetooth.ClassicController)
+		if !ok {
+			writeBluetoothError(w, bluetooth.ErrUnavailable)
+			return
+		}
+		status, err := classic.ClassicStatus(ctx, device)
+		if err != nil {
+			writeBluetoothError(w, err)
+			return
+		}
+		if err = s.cfg.Store.AddBluetoothDevice(device); err != nil {
+			writeBluetoothError(w, err)
+			return
+		}
+		writeData(w, http.StatusOK, map[string]any{"device": device, "classic_status": status})
+		return
+	}
+	power, err := s.cfg.Bluetooth.Status(ctx, device)
+	if err != nil {
+		writeBluetoothError(w, err)
+		return
+	}
+	if err = s.cfg.Store.AddBluetoothDevice(device); err != nil {
+		writeBluetoothError(w, err)
+		return
+	}
+	s.recordBluetoothPower(device, power, nil)
+	writeData(w, http.StatusOK, map[string]any{"device": device, "power": power})
+}
+
+func (s *Server) handleBluetoothDelete(w http.ResponseWriter, r *http.Request) {
+	if err := s.cfg.Store.DeleteBluetoothDevice(r.PathValue("id")); err != nil {
+		writeBluetoothError(w, err)
+		return
+	}
+	s.bluetoothMu.Lock()
+	delete(s.bluetoothStates, r.PathValue("id"))
+	s.bluetoothMu.Unlock()
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) bluetoothDevice(id string) (bluetooth.Device, bool) {
+	for _, device := range s.cfg.Store.BluetoothDevices() {
+		if device.ID == id {
+			return device, true
+		}
+	}
+	return bluetooth.Device{}, false
+}
+
+func (s *Server) handleBluetoothStatus(w http.ResponseWriter, r *http.Request) {
+	device, ok := s.bluetoothDevice(r.PathValue("id"))
+	if !ok {
+		writeBluetoothError(w, store.ErrBluetoothMissing)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 75*time.Second)
+	defer cancel()
+	if device.Type != "" && device.Type != "midea_ac" {
+		classic, ok := s.cfg.Bluetooth.(bluetooth.ClassicController)
+		if !ok {
+			writeBluetoothError(w, bluetooth.ErrUnavailable)
+			return
+		}
+		status, err := classic.ClassicStatus(ctx, device)
+		if err != nil {
+			writeBluetoothError(w, err)
+			return
+		}
+		writeData(w, http.StatusOK, status)
+		return
+	}
+	power, speed, err := s.readBluetoothDevice(ctx, device)
+	if err != nil {
+		writeBluetoothError(w, err)
+		return
+	}
+	result := map[string]any{"power": power}
+	if speed != nil {
+		result["speed_raw"] = *speed
+	}
+	writeData(w, http.StatusOK, result)
+}
+
+func (s *Server) handleBluetoothPower(w http.ResponseWriter, r *http.Request) {
+	device, ok := s.bluetoothDevice(r.PathValue("id"))
+	if !ok {
+		writeBluetoothError(w, store.ErrBluetoothMissing)
+		return
+	}
+	if device.Type != "" && device.Type != "midea_ac" {
+		writeBluetoothError(w, bluetooth.ErrUnsupported)
+		return
+	}
+	var req struct {
+		Power *bool `json:"power"`
+	}
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	if req.Power == nil {
+		writeError(w, http.StatusBadRequest, "bluetooth_invalid")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 75*time.Second)
+	defer cancel()
+	power, err := s.setBluetoothSwitch(ctx, device.ID, *req.Power)
+	if err != nil {
+		writeBluetoothError(w, err)
+		return
+	}
+	writeData(w, http.StatusOK, map[string]bool{"power": power})
+}
+
+func (s *Server) recordBluetoothPower(device bluetooth.Device, power bool, err error) {
+	s.bluetoothMu.Lock()
+	defer s.bluetoothMu.Unlock()
+	if s.bluetoothStates == nil {
+		s.bluetoothStates = make(map[string]mcpserver.BluetoothSwitch)
+	}
+	value := mcpserver.BluetoothSwitch{ID: device.ID, Name: device.Name, Type: device.Type}
+	if value.Type == "" {
+		value.Type = "midea_fan"
+	}
+	if err != nil {
+		value.Error = "读取或控制失败"
+	} else {
+		now := time.Now().UTC()
+		value.On = &power
+		value.ObservedAt = &now
+	}
+	s.bluetoothStates[device.ID] = value
+}
+
+func (s *Server) bluetoothSwitches() []mcpserver.BluetoothSwitch {
+	devices := s.cfg.Store.BluetoothDevices()
+	s.bluetoothMu.Lock()
+	defer s.bluetoothMu.Unlock()
+	result := make([]mcpserver.BluetoothSwitch, 0)
+	for _, device := range devices {
+		if device.Type != "" && device.Type != "midea_ac" {
+			continue
+		}
+		value, ok := s.bluetoothStates[device.ID]
+		if !ok {
+			kind := device.Type
+			if kind == "" {
+				kind = "midea_fan"
+			}
+			value = mcpserver.BluetoothSwitch{ID: device.ID, Type: kind}
+		}
+		value.Name = device.Name
+		result = append(result, value)
+	}
+	return result
+}
+
+func (s *Server) readBluetoothDevice(ctx context.Context, device bluetooth.Device) (bool, *int, error) {
+	var power bool
+	var speed *int
+	var err error
+	switch device.Type {
+	case "":
+		if reader, ok := s.cfg.Bluetooth.(bluetooth.FanReader); ok {
+			var reading bluetooth.FanReading
+			reading, err = reader.ReadFan(ctx, device)
+			power, speed = reading.Power, &reading.Speed
+		} else {
+			power, err = s.cfg.Bluetooth.Status(ctx, device)
+		}
+	case "midea_ac":
+		if ac, ok := s.cfg.Bluetooth.(bluetooth.AirConditionerController); ok {
+			power, err = ac.AirConditionerStatus(ctx, device)
+		} else {
+			err = bluetooth.ErrUnavailable
+		}
+	default:
+		return false, nil, bluetooth.ErrUnsupported
+	}
+	s.recordBluetoothPower(device, power, err)
+	return power, speed, err
+}
+
+func (s *Server) readBluetoothSwitch(ctx context.Context, id string) (bool, error) {
+	device, ok := s.bluetoothDevice(id)
+	if !ok {
+		return false, store.ErrBluetoothMissing
+	}
+	ctx, cancel := context.WithTimeout(ctx, 75*time.Second)
+	defer cancel()
+	power, _, err := s.readBluetoothDevice(ctx, device)
+	return power, err
+}
+
+func (s *Server) setBluetoothSwitch(ctx context.Context, id string, on bool) (bool, error) {
+	device, ok := s.bluetoothDevice(id)
+	if !ok {
+		return false, store.ErrBluetoothMissing
+	}
+	ctx, cancel := context.WithTimeout(ctx, 75*time.Second)
+	defer cancel()
+	var power bool
+	var err error
+	switch device.Type {
+	case "":
+		power, err = s.cfg.Bluetooth.SetPower(ctx, device, on)
+	case "midea_ac":
+		if ac, ok := s.cfg.Bluetooth.(bluetooth.AirConditionerController); ok {
+			power, err = ac.SetAirConditionerPower(ctx, device, on)
+		} else {
+			err = bluetooth.ErrUnavailable
+		}
+	default:
+		return false, bluetooth.ErrUnsupported
+	}
+	s.recordBluetoothPower(device, power, err)
+	return power, err
+}
+
+func writeBluetoothError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, bluetooth.ErrUnavailable):
+		slog.Warn("bluetooth unavailable", "error", err)
+		writeError(w, http.StatusServiceUnavailable, "bluetooth_unavailable")
+	case errors.Is(err, bluetooth.ErrUnsupported):
+		writeError(w, http.StatusBadRequest, "bluetooth_unsupported")
+	case errors.Is(err, bluetooth.ErrUnsafeSettings):
+		writeError(w, http.StatusConflict, "bluetooth_unsafe_settings")
+	case errors.Is(err, bluetooth.ErrNotFound), errors.Is(err, store.ErrBluetoothMissing):
+		writeError(w, http.StatusNotFound, "bluetooth_not_found")
+	case errors.Is(err, store.ErrBluetoothConflict):
+		writeError(w, http.StatusConflict, "bluetooth_conflict")
+	default:
+		slog.Error("bluetooth operation", "error", err)
+		writeError(w, http.StatusBadGateway, "bluetooth_failed")
+	}
+}
