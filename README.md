@@ -312,6 +312,11 @@ sudo cat /var/lib/pi-panel/mcp-token
 | `read_sensor` | 按 ID、名称或 1-Wire 地址读取温度；只有一个传感器时可省略参数 |
 | `discover_sensors` | 发现当前 sysfs 中可读取的 DS18B20 地址和温度 |
 | `get_system_status` | 主机名、型号、SoC 温度、CPU/内存/磁盘占用与 I2C/SPI/UART 总线状态 |
+| `get_system_time` | 当前系统时间（RFC3339）、时区缩写和 UTC 偏移秒数 |
+| `reboot_system` | 请求重启运行面板的树莓派；在返回的确认页面输入密码后执行 |
+| `shutdown_system` | 请求关闭运行面板的树莓派；在返回的确认页面输入密码后执行 |
+
+重启与关机工具只创建有效期为 5 分钟的一次性请求，不会直接执行。客户端将返回的 `confirmation_path` 拼接到面板地址，在浏览器打开，先登录面板，再确认操作并输入树莓派 `pi` 用户的 sudo 密码。密码不会放入 MCP 工具参数或结果。验证失败后请求失效，须重新调用工具。此功能要求面板以 root 运行、系统提供 `runuser` 和 `sudo`，且 `pi` 用户的 `sudo -v` 必须要求密码；mock 后端禁用电源操作。HTTP 会在局域网中明文传输密码，建议使用 HTTPS 或 SSH 隧道。
 
 `set_switch` 返回的 `on` 已按「低电平开启」语义换算，`level` 始终是物理电平。MCP 与网页、定时任务共享同一把 GPIO 控制器，操作后状态会同步显示在首页。
 查询工具声明 MCP `readOnlyHint`；开关操作不声明只读，由客户端决定是否要求确认。

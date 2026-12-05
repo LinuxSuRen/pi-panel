@@ -3,6 +3,7 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
@@ -65,6 +66,7 @@ type Config struct {
 	ThermalStatus func() thermal.Status
 	Sensors       SensorReader
 	OneWire       OneWireManager
+	PowerAction   func(context.Context, string, string) error
 	// MCPToken enables the MCP endpoint at /mcp when non-empty. Requests must
 	// send it as an "Authorization: Bearer <token>" header.
 	MCPToken  string
@@ -96,6 +98,7 @@ type Server struct {
 	limiter   *loginLimiter
 	dummyHash string
 	mcp       http.Handler
+	power     *powerRequests
 }
 
 // New validates cfg and registers every route.
@@ -135,6 +138,7 @@ func New(cfg Config) (*Server, error) {
 		mux:     http.NewServeMux(),
 		limiter: newLoginLimiter(),
 	}
+	s.power = newPowerRequests(cfg.PowerAction)
 	// Used to keep the failed-login path as expensive as the successful one
 	// even when the username does not exist.
 	if hash, err := auth.HashPassword("pi-panel-dummy-password"); err == nil {
@@ -142,16 +146,17 @@ func New(cfg Config) (*Server, error) {
 	}
 	if cfg.MCPToken != "" {
 		mcpSrv, err := mcpserver.New(mcpserver.Config{
-			Store:       cfg.Store,
-			GPIO:        cfg.GPIO,
-			Sensors:     cfg.Sensors,
-			Temperature: cfg.Temperature,
-			Buses:       cfg.Buses,
-			Metrics:     cfg.Metrics,
-			Hostname:    cfg.Hostname,
-			Model:       cfg.Model,
-			Version:     cfg.Version,
-			StartedAt:   cfg.StartedAt,
+			Store:        cfg.Store,
+			GPIO:         cfg.GPIO,
+			Sensors:      cfg.Sensors,
+			Temperature:  cfg.Temperature,
+			Buses:        cfg.Buses,
+			Metrics:      cfg.Metrics,
+			Hostname:     cfg.Hostname,
+			Model:        cfg.Model,
+			Version:      cfg.Version,
+			StartedAt:    cfg.StartedAt,
+			RequestPower: s.power.create,
 		})
 		if err != nil {
 			return nil, fmt.Errorf("create mcp server: %w", err)
@@ -192,6 +197,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/tasks", s.requireAuth(s.handleCreateTask))
 	s.mux.HandleFunc("PUT /api/tasks/{id}", s.requireAuth(s.handleSetTaskEnabled))
 	s.mux.HandleFunc("DELETE /api/tasks/{id}", s.requireAuth(s.handleDeleteTask))
+	s.mux.HandleFunc("GET /power/{id}", s.requireAuth(s.handlePowerPage))
+	s.mux.HandleFunc("POST /power/{id}", s.requireAuth(s.handlePowerConfirm))
 	if s.mcp != nil {
 		authenticated := s.requireMCPToken(s.mcp)
 		s.mux.HandleFunc("/mcp", func(w http.ResponseWriter, r *http.Request) {

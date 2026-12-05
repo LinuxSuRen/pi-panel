@@ -23,7 +23,7 @@ import (
 const (
 	instructions = "pi-panel 是树莓派设备管理面板。使用 list_switches 查看电子开关（别名、GPIO、物理引脚和当前状态），" +
 		"使用 set_switch 按别名或 GPIO 打开/关闭设备，使用 list_sensors 或 read_sensor 读取 DS18B20 温度，" +
-		"使用 get_system_status 查看 SoC 温度、CPU、内存和磁盘。设备状态中的 on 已按“低电平开启”反相语义换算，" +
+		"使用 get_system_status 查看 SoC 温度、CPU、内存和磁盘，使用 get_system_time 查看系统时间。使用 reboot_system 或 shutdown_system 请求本机重启或关机，并在面板确认页面输入密码。设备状态中的 on 已按“低电平开启”反相语义换算，" +
 		"level 始终是物理电平。"
 	defaultTemporaryMinutes = 10
 	maxTemporaryMinutes     = 1440
@@ -37,16 +37,17 @@ type SensorReader interface {
 
 // Config wires the MCP server to the panel's shared state.
 type Config struct {
-	Store       *store.Store
-	GPIO        gpio.Controller
-	Sensors     SensorReader
-	Temperature func() *system.Temperature
-	Buses       func() system.Buses
-	Metrics     func() system.Metrics
-	Hostname    string
-	Model       string
-	Version     string
-	StartedAt   time.Time
+	Store        *store.Store
+	GPIO         gpio.Controller
+	Sensors      SensorReader
+	Temperature  func() *system.Temperature
+	Buses        func() system.Buses
+	Metrics      func() system.Metrics
+	Hostname     string
+	Model        string
+	Version      string
+	StartedAt    time.Time
+	RequestPower func(action string) (string, error)
 }
 
 // Server registers the MCP tools and serves the Streamable HTTP transport.
@@ -158,6 +159,24 @@ func (s *Server) registerTools() {
 		Description: "查询树莓派主机名、型号、SoC 温度、CPU/内存/磁盘占用以及 I2C/SPI/UART 总线状态。",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
 	}, s.getSystemStatus)
+	mcp.AddTool(s.server, &mcp.Tool{
+		Name:        "get_system_time",
+		Title:       "查询系统时间",
+		Description: "查询树莓派当前系统时间、时区名称和 UTC 偏移。",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
+	}, s.getSystemTime)
+	mcp.AddTool(s.server, &mcp.Tool{
+		Name:        "reboot_system",
+		Title:       "请求重启树莓派",
+		Description: "请求重启本机，返回需要用户在浏览器打开的确认页面路径；确认并验证 sudo 密码之前不会执行。",
+		Annotations: &mcp.ToolAnnotations{DestructiveHint: new(true)},
+	}, s.rebootSystem)
+	mcp.AddTool(s.server, &mcp.Tool{
+		Name:        "shutdown_system",
+		Title:       "请求关闭树莓派",
+		Description: "请求关闭本机，返回需要用户在浏览器打开的确认页面路径；确认并验证 sudo 密码之前不会执行。",
+		Annotations: &mcp.ToolAnnotations{DestructiveHint: new(true)},
+	}, s.shutdownSystem)
 }
 
 // switchInfo is the MCP view of one GPIO switch.
@@ -226,6 +245,45 @@ type systemStatus struct {
 	Temperature *system.Temperature `json:"temperature,omitempty"`
 	Metrics     system.Metrics      `json:"metrics"`
 	Buses       system.Buses        `json:"buses"`
+}
+
+type systemTime struct {
+	Time             string `json:"time" jsonschema:"当前时间（RFC3339，含 UTC 偏移）"`
+	TimeZone         string `json:"timezone" jsonschema:"当前时区缩写，例如 GMT 或 CST"`
+	UTCOffsetSeconds int    `json:"utc_offset_seconds" jsonschema:"相对于 UTC 的偏移秒数"`
+}
+
+type powerRequest struct {
+	ConfirmationPath string `json:"confirmation_path" jsonschema:"相对于面板地址的确认页面路径，须在浏览器登录并确认"`
+}
+
+func (s *Server) requestPower(action string) (*mcp.CallToolResult, powerRequest, error) {
+	if s.cfg.RequestPower == nil {
+		return nil, powerRequest{}, errors.New("本机电源操作不可用")
+	}
+	path, err := s.cfg.RequestPower(action)
+	if err != nil {
+		return nil, powerRequest{}, err
+	}
+	return nil, powerRequest{ConfirmationPath: path}, nil
+}
+
+func (s *Server) rebootSystem(_ context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, powerRequest, error) {
+	return s.requestPower("reboot")
+}
+
+func (s *Server) shutdownSystem(_ context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, powerRequest, error) {
+	return s.requestPower("shutdown")
+}
+
+func (s *Server) getSystemTime(_ context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, systemTime, error) {
+	now := time.Now()
+	zone, offset := now.Zone()
+	return nil, systemTime{
+		Time:             now.Format(time.RFC3339),
+		TimeZone:         zone,
+		UTCOffsetSeconds: offset,
+	}, nil
 }
 
 func (s *Server) listSwitches(_ context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, switchList, error) {
