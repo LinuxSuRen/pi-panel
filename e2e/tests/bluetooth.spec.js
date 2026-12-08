@@ -282,7 +282,8 @@ test('shows Bluetooth topology, refreshes automatically and stops when closed', 
         sources: [{ label: 'Nordic Semiconductor 公告', url: 'https://www.nordicsemi.com/Nordic-news/2017/06/Mobike-smart-lock' }]
       }
     },
-    { id: 'unnamed-device', rssi: -50 }
+    { id: 'unnamed-device', name: '未命名蓝牙设备', rssi: -50 },
+    { id: 'empty-name-device', name: '   ', rssi: -50 }
   ]
   let scans = 0
   await page.route('**/api/**', route => {
@@ -311,8 +312,10 @@ test('shows Bluetooth topology, refreshes automatically and stops when closed', 
   await expect(topology.getByRole('button', { name: '查看 unnamed-device 的详情' })).toHaveCount(0)
   const showUnnamed = page.getByRole('checkbox', { name: '显示未命名设备' })
   await expect(showUnnamed).not.toBeChecked()
+  await expect(topology.getByRole('button', { name: '查看 empty-name-device 的详情' })).toHaveCount(0)
   await showUnnamed.check()
   await expect(topology.getByRole('button', { name: '查看 unnamed-device 的详情' })).toBeVisible()
+  await expect(topology.getByRole('button', { name: '查看 empty-name-device 的详情' })).toBeVisible()
   await expect(topology.locator('.bluetooth-topology__ring-label')).toHaveCount(6)
 
   await topology.getByRole('button', { name: '查看 Headphones 的详情' }).click()

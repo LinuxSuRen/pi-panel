@@ -39,7 +39,9 @@ let topologyTimer
 let topologyController
 
 function hasBluetoothName(item) {
-  return typeof item.name === 'string' && item.name.trim() !== ''
+  if (typeof item.name !== 'string') return false
+  const name = item.name.trim()
+  return name !== '' && name !== '未命名蓝牙设备'
 }
 
 function numericRSSI(item) {
@@ -99,9 +101,13 @@ function profileConfidenceName(confidence) {
 }
 
 function topologyName(item) {
-  const name = item.name || item.serial || item.mac || item.address || item.id
+  const name = topologyDeviceLabel(item)
   const characters = [...name]
   return characters.length > 16 ? `${characters.slice(0, 15).join('')}…` : name
+}
+
+function topologyDeviceLabel(item) {
+  return hasBluetoothName(item) ? item.name : item.serial || item.mac || item.address || item.id || '蓝牙设备'
 }
 
 const deviceDetails = computed(() => {
@@ -514,12 +520,12 @@ onBeforeUnmount(() => {
             class="bluetooth-topology__point"
             role="button"
             tabindex="0"
-            :aria-label="`查看 ${point.device.name || point.device.id} 的详情`"
+            :aria-label="`查看 ${topologyDeviceLabel(point.device)} 的详情`"
             @click="showDetails(point.device)"
             @keydown.enter.prevent="showDetails(point.device)"
             @keydown.space.prevent="showDetails(point.device)"
           >
-            <title>{{ point.device.name || point.device.id }} · {{ numericRSSI(point.device) === null ? '信号未知' : `${point.device.rssi} dBm` }}</title>
+            <title>{{ topologyDeviceLabel(point.device) }} · {{ numericRSSI(point.device) === null ? '信号未知' : `${point.device.rssi} dBm` }}</title>
             <circle class="bluetooth-topology__dot" :cx="point.x" :cy="point.y" r="6" />
             <text class="bluetooth-topology__name" :x="point.x" :y="point.y + 22" text-anchor="middle">{{ topologyName(point.device) }}</text>
           </g>
