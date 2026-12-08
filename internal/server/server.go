@@ -106,6 +106,8 @@ type Server struct {
 	bluetoothCandidates map[string]bluetooth.Candidate
 	bluetoothPairing    *bluetoothPairing
 	bluetoothStates     map[string]mcpserver.BluetoothSwitch
+	bluetoothReadings   map[string]bluetoothReading
+	bluetoothRevision   uint64
 }
 
 // New validates cfg and registers every route.
@@ -203,6 +205,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("PUT /api/sensors/{id}", s.requireAuth(s.handleUpdateSensor))
 	s.mux.HandleFunc("DELETE /api/sensors/{id}", s.requireAuth(s.handleDeleteSensor))
 	s.mux.HandleFunc("GET /api/bluetooth/devices", s.requireAuth(s.handleBluetoothDevices))
+	s.mux.HandleFunc("GET /api/bluetooth/version", s.requireAuth(s.handleBluetoothVersion))
 	s.mux.HandleFunc("POST /api/bluetooth/scan", s.requireAuth(s.handleBluetoothScan))
 	s.mux.HandleFunc("POST /api/bluetooth/discover", s.requireAuth(s.handleBluetoothDiscover))
 	s.mux.HandleFunc("POST /api/bluetooth/pairings", s.requireAuth(s.handleBluetoothPairStart))

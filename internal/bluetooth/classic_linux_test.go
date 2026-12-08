@@ -8,6 +8,25 @@ import (
 	"github.com/godbus/dbus/v5"
 )
 
+func TestBluetoothVersions(t *testing.T) {
+	tests := map[uint8]string{
+		0x00: "1.0b",
+		0x04: "2.1 + EDR",
+		0x06: "4.0",
+		0x09: "5.0",
+		0x0c: "5.3",
+		0x0e: "6.0",
+	}
+	for hci, expected := range tests {
+		if got, ok := bluetoothVersionForHCI(hci); !ok || got != expected {
+			t.Errorf("HCI version %#x = %q, want %q", hci, got, expected)
+		}
+	}
+	if _, ok := bluetoothVersionForHCI(0xff); ok {
+		t.Fatal("unknown HCI version was mapped")
+	}
+}
+
 func TestLinuxClassicRecords(t *testing.T) {
 	objects := map[dbus.ObjectPath]map[string]map[string]dbus.Variant{
 		"/org/bluez/hci0/dev_01_02_03_04_05_06": {

@@ -12,9 +12,10 @@ import (
 )
 
 type profilerDevice struct {
-	Address string `json:"device_address"`
-	Type    string `json:"device_minorType"`
-	Battery string `json:"device_batteryLevelMain"`
+	Address         string `json:"device_address"`
+	Type            string `json:"device_minorType"`
+	Battery         string `json:"device_batteryLevelMain"`
+	FirmwareVersion string `json:"device_firmwareVersion"`
 }
 
 type profilerController struct {
@@ -67,7 +68,9 @@ func parseClassicProfiler(data []byte) ([]classicRecord, error) {
 					if err != nil {
 						continue
 					}
-					status := ClassicStatus{Name: name, Connected: i == 0}
+					firmwareVersion := strings.TrimSpace(info.FirmwareVersion)
+					device.FirmwareVersion = firmwareVersion
+					status := ClassicStatus{Name: name, Connected: i == 0, FirmwareVersion: firmwareVersion}
 					if kind == "headphones" && status.Connected && strings.HasSuffix(info.Battery, "%") {
 						value, err := strconv.Atoi(strings.TrimSuffix(info.Battery, "%"))
 						if err == nil && value >= 0 && value <= 100 {

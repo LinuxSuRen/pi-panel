@@ -1,5 +1,5 @@
 <script setup>
-import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import {
   getDashboard,
   getBluetoothStatus,
@@ -28,6 +28,8 @@ import ToastStack from './components/ToastStack.vue'
 import BluetoothView from './components/BluetoothView.vue'
 
 const PIN_TAB_KEY = 'pi-panel.pin-tab'
+const VIEW_KEY = 'pi-panel.view'
+const VIEW_KEYS = ['dashboard', 'gpio', 'sensors', 'bluetooth', 'board', 'tasks', 'settings']
 const SSO_ATTEMPT_KEY = 'pi-panel.sso-attempt'
 const SSO_RETRY_WINDOW = 30 * 1000
 
@@ -42,7 +44,7 @@ const bluetoothSwitches = ref([])
 const bluetoothPending = ref({})
 const loading = ref(false)
 const loadError = ref('')
-const view = ref('dashboard')
+const view = ref(readView())
 const forcedPassword = ref(false)
 const pinTab = ref(readPinTab())
 const aliasTarget = ref(null)
@@ -70,6 +72,14 @@ const navItems = [
   { key: 'tasks', label: '定时任务' },
   { key: 'settings', label: '系统设置' }
 ]
+watch(view, selected => {
+  if (!VIEW_KEYS.includes(selected)) return
+  try {
+    localStorage.setItem(VIEW_KEY, selected)
+  } catch {
+    // Keep navigation working when browser storage is unavailable.
+  }
+}, { flush: 'sync' })
 const enabledCount = computed(() => gpios.value.filter(isDeviceOn).length)
 const modelLabel = computed(() => {
   const info = system.value
@@ -107,6 +117,15 @@ function readPinTab() {
     return saved === 'aliased' || saved === 'all' ? saved : 'aliased'
   } catch {
     return 'aliased'
+  }
+}
+
+function readView() {
+  try {
+    const saved = localStorage.getItem(VIEW_KEY)
+    return VIEW_KEYS.includes(saved) ? saved : 'dashboard'
+  } catch {
+    return 'dashboard'
   }
 }
 
@@ -457,10 +476,12 @@ function handlePinSaved(updated) {
           <button
             v-if="view !== 'password'"
             class="btn btn--ghost"
+            :class="{ 'nav-item--active': view === item.key }"
             type="button"
-            @click="view = view === item.key && item.key !== 'dashboard' ? 'dashboard' : item.key"
+            :aria-current="view === item.key ? 'page' : undefined"
+            @click="view = item.key"
           >
-            {{ view === item.key && item.key !== 'dashboard' ? '返回面板' : item.label }}
+            {{ item.label }}
           </button>
         </template>
         <button

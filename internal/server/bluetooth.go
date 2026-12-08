@@ -13,12 +13,158 @@ import (
 	"github.com/LinuxSuRen/pi-panel/internal/store"
 )
 
+type bluetoothReading struct {
+	status   any
+	err      bool
+	pending  bool
+	revision uint64
+}
+
 func (s *Server) handleBluetoothDevices(w http.ResponseWriter, _ *http.Request) {
-	devices := s.cfg.Store.BluetoothDevices()
-	if devices == nil {
-		devices = []bluetooth.Device{}
+	type deviceWithStatus struct {
+		bluetooth.Device
+		LastStatus    any    `json:"last_status,omitempty"`
+		StatusError   string `json:"status_error,omitempty"`
+		StatusPending bool   `json:"status_pending,omitempty"`
 	}
+	saved := s.cfg.Store.BluetoothDevices()
+	devices := make([]deviceWithStatus, 0, len(saved))
+	s.bluetoothMu.Lock()
+	for _, device := range saved {
+		reading := s.bluetoothReadings[device.ID]
+		item := deviceWithStatus{Device: device, LastStatus: reading.status, StatusPending: reading.pending}
+		if reading.err {
+			item.StatusError = "读取或控制失败"
+		}
+		devices = append(devices, item)
+	}
+	s.bluetoothMu.Unlock()
 	writeData(w, http.StatusOK, devices)
+}
+
+func (s *Server) handleBluetoothVersion(w http.ResponseWriter, r *http.Request) {
+	provider, ok := s.cfg.Bluetooth.(bluetooth.AdapterVersionProvider)
+	if !ok {
+		writeData(w, http.StatusOK, map[string]any{"version": nil})
+		return
+	}
+	version, err := provider.BluetoothVersion(r.Context())
+	if err != nil {
+		writeBluetoothError(w, err)
+		return
+	}
+	writeData(w, http.StatusOK, map[string]string{"version": version})
+}
+
+// StartBluetoothStatusRefresh reads each device saved at startup without delaying the HTTP server.
+func (s *Server) StartBluetoothStatusRefresh(ctx context.Context) <-chan struct{} {
+	devices := s.cfg.Store.BluetoothDevices()
+	revisions := make(map[string]uint64, len(devices))
+	done := make(chan struct{})
+	s.bluetoothMu.Lock()
+	if s.bluetoothReadings == nil {
+		s.bluetoothReadings = make(map[string]bluetoothReading)
+	}
+	for _, device := range devices {
+		reading := s.bluetoothReadings[device.ID]
+		s.bluetoothRevision++
+		reading.revision = s.bluetoothRevision
+		reading.pending = true
+		s.bluetoothReadings[device.ID] = reading
+		revisions[device.ID] = reading.revision
+	}
+	s.bluetoothMu.Unlock()
+	go func() {
+		defer close(done)
+		for _, device := range devices {
+			if ctx.Err() != nil {
+				return
+			}
+			s.bluetoothMu.Lock()
+			current := s.bluetoothReadings[device.ID]
+			s.bluetoothMu.Unlock()
+			if current.revision != revisions[device.ID] || !current.pending {
+				continue
+			}
+			readCtx, cancel := context.WithTimeout(ctx, 75*time.Second)
+			status, power, err := s.readBluetoothStatus(readCtx, device)
+			cancel()
+			if ctx.Err() != nil {
+				return
+			}
+			s.recordBluetoothStatus(device, revisions[device.ID], status, power, err)
+			if err != nil {
+				slog.Warn("启动时读取蓝牙设备状态失败", "device", device.ID, "error", err)
+			}
+		}
+	}()
+	return done
+}
+
+func (s *Server) beginBluetoothStatus(id string) uint64 {
+	s.bluetoothMu.Lock()
+	defer s.bluetoothMu.Unlock()
+	if s.bluetoothReadings == nil {
+		s.bluetoothReadings = make(map[string]bluetoothReading)
+	}
+	reading := s.bluetoothReadings[id]
+	s.bluetoothRevision++
+	reading.revision = s.bluetoothRevision
+	reading.pending = false
+	s.bluetoothReadings[id] = reading
+	return reading.revision
+}
+
+func (s *Server) readBluetoothStatus(ctx context.Context, device bluetooth.Device) (any, *bool, error) {
+	if device.Type != "" && device.Type != "midea_ac" {
+		classic, ok := s.cfg.Bluetooth.(bluetooth.ClassicController)
+		if !ok {
+			return nil, nil, bluetooth.ErrUnavailable
+		}
+		status, err := classic.ClassicStatus(ctx, device)
+		return status, nil, err
+	}
+	var power bool
+	var speed *int
+	var err error
+	if device.Type == "midea_ac" {
+		if ac, ok := s.cfg.Bluetooth.(bluetooth.AirConditionerController); ok {
+			power, err = ac.AirConditionerStatus(ctx, device)
+		} else {
+			err = bluetooth.ErrUnavailable
+		}
+	} else if reader, ok := s.cfg.Bluetooth.(bluetooth.FanReader); ok {
+		var reading bluetooth.FanReading
+		reading, err = reader.ReadFan(ctx, device)
+		power, speed = reading.Power, &reading.Speed
+	} else {
+		power, err = s.cfg.Bluetooth.Status(ctx, device)
+	}
+	status := map[string]any{"power": power}
+	if speed != nil {
+		status["speed_raw"] = *speed
+	}
+	return status, &power, err
+}
+
+func (s *Server) recordBluetoothStatus(device bluetooth.Device, revision uint64, status any, power *bool, err error) {
+	s.bluetoothMu.Lock()
+	defer s.bluetoothMu.Unlock()
+	reading, ok := s.bluetoothReadings[device.ID]
+	if !ok || reading.revision != revision {
+		return
+	}
+	reading.pending = false
+	reading.err = err != nil
+	if err != nil {
+		reading.status = nil
+	} else {
+		reading.status = status
+	}
+	s.bluetoothReadings[device.ID] = reading
+	if power != nil {
+		s.recordBluetoothPowerLocked(device, *power, err)
+	}
 }
 
 func (s *Server) handleBluetoothScan(w http.ResponseWriter, r *http.Request) {
@@ -63,10 +209,14 @@ func (s *Server) handleBluetoothDiscover(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	devices = append(devices, classicDevices...)
-	s.writeBluetoothCandidates(w, devices)
+	s.writeBluetoothCandidatesWithOptions(w, devices, r.URL.Query().Get("include_added") == "true")
 }
 
 func (s *Server) writeBluetoothCandidates(w http.ResponseWriter, devices []bluetooth.Candidate) {
+	s.writeBluetoothCandidatesWithOptions(w, devices, false)
+}
+
+func (s *Server) writeBluetoothCandidatesWithOptions(w http.ResponseWriter, devices []bluetooth.Candidate, includeAdded bool) {
 	added := make(map[string]struct{})
 	for _, device := range s.cfg.Store.BluetoothDevices() {
 		added[device.ID] = struct{}{}
@@ -79,7 +229,7 @@ func (s *Server) writeBluetoothCandidates(w http.ResponseWriter, devices []bluet
 	}
 	unique := make(map[string]bluetooth.Candidate)
 	for _, device := range devices {
-		if _, exists := added[device.ID]; exists || (device.Serial == "" && device.MAC != "" && mideaMACs[device.MAC]) {
+		if device.Serial == "" && device.MAC != "" && mideaMACs[device.MAC] {
 			continue
 		}
 		if previous, exists := unique[device.ID]; !exists || (previous.Type == "unknown" && device.Type != "unknown") {
@@ -87,14 +237,25 @@ func (s *Server) writeBluetoothCandidates(w http.ResponseWriter, devices []bluet
 		}
 	}
 	available := make([]bluetooth.Candidate, 0, len(unique))
+	addable := make(map[string]bluetooth.Candidate, len(unique))
 	for _, device := range unique {
-		available = append(available, device)
+		profile, err := bluetooth.DeviceProfileForName(device.Name)
+		if err != nil {
+			slog.Error("读取蓝牙设备信息数据库失败", "error", err)
+			writeError(w, http.StatusInternalServerError, "bluetooth_profile_database_error")
+			return
+		}
+		device.DeviceProfile = profile
+		_, isAdded := added[device.ID]
+		if !isAdded {
+			addable[device.ID] = device
+		}
+		if includeAdded || !isAdded {
+			available = append(available, device)
+		}
 	}
 	s.bluetoothMu.Lock()
-	s.bluetoothCandidates = make(map[string]bluetooth.Candidate, len(available))
-	for _, device := range available {
-		s.bluetoothCandidates[device.ID] = device
-	}
+	s.bluetoothCandidates = addable
 	s.bluetoothMu.Unlock()
 	writeData(w, http.StatusOK, available)
 }
@@ -162,6 +323,8 @@ func (s *Server) handleBluetoothAdd(w http.ResponseWriter, r *http.Request) {
 			writeBluetoothError(w, err)
 			return
 		}
+		revision := s.beginBluetoothStatus(device.ID)
+		s.recordBluetoothStatus(device, revision, status, nil, nil)
 		writeData(w, http.StatusOK, map[string]any{"device": device, "classic_status": status})
 		return
 	}
@@ -174,7 +337,8 @@ func (s *Server) handleBluetoothAdd(w http.ResponseWriter, r *http.Request) {
 		writeBluetoothError(w, err)
 		return
 	}
-	s.recordBluetoothPower(device, power, nil)
+	revision := s.beginBluetoothStatus(device.ID)
+	s.recordBluetoothStatus(device, revision, map[string]any{"power": power}, &power, nil)
 	writeData(w, http.StatusOK, map[string]any{"device": device, "power": power})
 }
 
@@ -185,6 +349,7 @@ func (s *Server) handleBluetoothDelete(w http.ResponseWriter, r *http.Request) {
 	}
 	s.bluetoothMu.Lock()
 	delete(s.bluetoothStates, r.PathValue("id"))
+	delete(s.bluetoothReadings, r.PathValue("id"))
 	s.bluetoothMu.Unlock()
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -206,30 +371,14 @@ func (s *Server) handleBluetoothStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 75*time.Second)
 	defer cancel()
-	if device.Type != "" && device.Type != "midea_ac" {
-		classic, ok := s.cfg.Bluetooth.(bluetooth.ClassicController)
-		if !ok {
-			writeBluetoothError(w, bluetooth.ErrUnavailable)
-			return
-		}
-		status, err := classic.ClassicStatus(ctx, device)
-		if err != nil {
-			writeBluetoothError(w, err)
-			return
-		}
-		writeData(w, http.StatusOK, status)
-		return
-	}
-	power, speed, err := s.readBluetoothDevice(ctx, device)
+	revision := s.beginBluetoothStatus(device.ID)
+	status, power, err := s.readBluetoothStatus(ctx, device)
+	s.recordBluetoothStatus(device, revision, status, power, err)
 	if err != nil {
 		writeBluetoothError(w, err)
 		return
 	}
-	result := map[string]any{"power": power}
-	if speed != nil {
-		result["speed_raw"] = *speed
-	}
-	writeData(w, http.StatusOK, result)
+	writeData(w, http.StatusOK, status)
 }
 
 func (s *Server) handleBluetoothPower(w http.ResponseWriter, r *http.Request) {
@@ -262,9 +411,7 @@ func (s *Server) handleBluetoothPower(w http.ResponseWriter, r *http.Request) {
 	writeData(w, http.StatusOK, map[string]bool{"power": power})
 }
 
-func (s *Server) recordBluetoothPower(device bluetooth.Device, power bool, err error) {
-	s.bluetoothMu.Lock()
-	defer s.bluetoothMu.Unlock()
+func (s *Server) recordBluetoothPowerLocked(device bluetooth.Device, power bool, err error) {
 	if s.bluetoothStates == nil {
 		s.bluetoothStates = make(map[string]mcpserver.BluetoothSwitch)
 	}
@@ -305,41 +452,20 @@ func (s *Server) bluetoothSwitches() []mcpserver.BluetoothSwitch {
 	return result
 }
 
-func (s *Server) readBluetoothDevice(ctx context.Context, device bluetooth.Device) (bool, *int, error) {
-	var power bool
-	var speed *int
-	var err error
-	switch device.Type {
-	case "":
-		if reader, ok := s.cfg.Bluetooth.(bluetooth.FanReader); ok {
-			var reading bluetooth.FanReading
-			reading, err = reader.ReadFan(ctx, device)
-			power, speed = reading.Power, &reading.Speed
-		} else {
-			power, err = s.cfg.Bluetooth.Status(ctx, device)
-		}
-	case "midea_ac":
-		if ac, ok := s.cfg.Bluetooth.(bluetooth.AirConditionerController); ok {
-			power, err = ac.AirConditionerStatus(ctx, device)
-		} else {
-			err = bluetooth.ErrUnavailable
-		}
-	default:
-		return false, nil, bluetooth.ErrUnsupported
-	}
-	s.recordBluetoothPower(device, power, err)
-	return power, speed, err
-}
-
 func (s *Server) readBluetoothSwitch(ctx context.Context, id string) (bool, error) {
 	device, ok := s.bluetoothDevice(id)
 	if !ok {
 		return false, store.ErrBluetoothMissing
 	}
+	if device.Type != "" && device.Type != "midea_ac" {
+		return false, bluetooth.ErrUnsupported
+	}
 	ctx, cancel := context.WithTimeout(ctx, 75*time.Second)
 	defer cancel()
-	power, _, err := s.readBluetoothDevice(ctx, device)
-	return power, err
+	revision := s.beginBluetoothStatus(device.ID)
+	status, power, err := s.readBluetoothStatus(ctx, device)
+	s.recordBluetoothStatus(device, revision, status, power, err)
+	return *power, err
 }
 
 func (s *Server) setBluetoothSwitch(ctx context.Context, id string, on bool) (bool, error) {
@@ -347,8 +473,12 @@ func (s *Server) setBluetoothSwitch(ctx context.Context, id string, on bool) (bo
 	if !ok {
 		return false, store.ErrBluetoothMissing
 	}
+	if device.Type != "" && device.Type != "midea_ac" {
+		return false, bluetooth.ErrUnsupported
+	}
 	ctx, cancel := context.WithTimeout(ctx, 75*time.Second)
 	defer cancel()
+	revision := s.beginBluetoothStatus(device.ID)
 	var power bool
 	var err error
 	switch device.Type {
@@ -360,10 +490,8 @@ func (s *Server) setBluetoothSwitch(ctx context.Context, id string, on bool) (bo
 		} else {
 			err = bluetooth.ErrUnavailable
 		}
-	default:
-		return false, bluetooth.ErrUnsupported
 	}
-	s.recordBluetoothPower(device, power, err)
+	s.recordBluetoothStatus(device, revision, map[string]any{"power": power}, &power, err)
 	return power, err
 }
 

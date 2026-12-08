@@ -1,0 +1,29 @@
+devices:
+  - names:
+      - EWD104-BT58
+      - EWD104-BT58TH
+      - EWD104-BT58THA
+      - EWD104-BT58P
+      - EWD104-BT58PA
+    profile:
+      vendor: 成都亿佰特电子科技有限公司
+      product: EWD104-BT58 系列低功耗 iBeacon 蓝牙信标
+      category: 蓝牙信标 / 资产定位标签
+      protocol: BLE 5.3
+      confidence: name_match
+      summary: 广播名称与官方型号匹配；产品资料说明支持 iBeacon 和 Eddystone，可用于定位和资产管理，但无法仅凭名称验证设备真伪。
+      sources:
+        - label: 亿佰特 EWD104-BT58 官方产品页
+          url: https://www.ebyte.com/product/2977.html
+  - names:
+      - mobike
+    profile:
+      vendor: Mobike Technology
+      product: 共享单车智能锁（推测）
+      category: 共享单车 / 智能车锁
+      protocol: Bluetooth Low Energy
+      confidence: inferred
+      summary: 公开资料显示 Mobike 智能锁使用 BLE 与手机通信；仅凭广播名称无法确认具体设备或型号。
+      sources:
+        - label: Nordic Semiconductor 关于 Mobike 智能锁的公告
+          url: https://www.nordicsemi.com/Nordic-news/2017/06/Mobike-smart-lock

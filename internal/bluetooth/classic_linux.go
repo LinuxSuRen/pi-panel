@@ -5,10 +5,58 @@ package bluetooth
 import (
 	"context"
 	"fmt"
+	"os"
+	"strconv"
 	"strings"
 
 	"github.com/godbus/dbus/v5"
 )
+
+var bluetoothVersions = map[uint8]string{
+	0x00: "1.0b",
+	0x01: "1.1",
+	0x02: "1.2",
+	0x03: "2.0 + EDR",
+	0x04: "2.1 + EDR",
+	0x05: "3.0 + HS",
+	0x06: "4.0",
+	0x07: "4.1",
+	0x08: "4.2",
+	0x09: "5.0",
+	0x0a: "5.1",
+	0x0b: "5.2",
+	0x0c: "5.3",
+	0x0d: "5.4",
+	0x0e: "6.0",
+}
+
+func bluetoothVersionForHCI(hciVersion uint8) (string, bool) {
+	version, ok := bluetoothVersions[hciVersion]
+	return version, ok
+}
+
+func (n *native) BluetoothVersion(ctx context.Context) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	data, err := os.ReadFile("/sys/class/bluetooth/hci0/hci_version")
+	if err != nil {
+		return "", fmt.Errorf("%w: 读取蓝牙适配器协议版本: %v", ErrUnavailable, err)
+	}
+	raw := strings.TrimSpace(string(data))
+	value, err := strconv.ParseUint(raw, 0, 8)
+	if err != nil {
+		value, err = strconv.ParseUint(raw, 16, 8)
+	}
+	if err != nil {
+		return "", fmt.Errorf("%w: 解析蓝牙适配器协议版本: %v", ErrUnavailable, err)
+	}
+	version, ok := bluetoothVersionForHCI(uint8(value))
+	if !ok {
+		return "", fmt.Errorf("%w: 未知 HCI 版本 %d", ErrUnavailable, value)
+	}
+	return version, nil
+}
 
 type classicRecord struct {
 	device Device

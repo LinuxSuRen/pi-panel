@@ -231,8 +231,15 @@ func (n *native) DiscoverClassic(ctx context.Context) ([]Candidate, error) {
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
-	if _, err := readClassicDevices(ctx); err != nil {
+	records, err := readClassicDevices(ctx)
+	if err != nil {
 		return nil, err
+	}
+	firmwareVersions := make(map[string]string, len(records))
+	for _, record := range records {
+		if record.device.FirmwareVersion != "" {
+			firmwareVersions[record.device.ID] = record.device.FirmwareVersion
+		}
 	}
 	result, err := runDarwinHelper(ctx, "discover", "", nil)
 	if err != nil {
@@ -260,6 +267,7 @@ func (n *native) DiscoverClassic(ctx context.Context) ([]Candidate, error) {
 		if err != nil {
 			continue
 		}
+		device.FirmwareVersion = firmwareVersions[device.ID]
 		if _, exists := byID[device.ID]; !exists {
 			byID[device.ID] = Candidate{Device: device, Paired: item.Paired}
 		}

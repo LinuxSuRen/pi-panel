@@ -68,8 +68,7 @@ test('bootstrap, alias and GPIO level flow', async ({ page }) => {
   await expect(card.getByText('高电平', { exact: true })).toBeVisible()
 
   await page.reload()
-  await expectDashboard(page)
-  await page.getByRole('button', { name: 'GPIO 管理' }).click()
+  await expect(page.getByRole('tab', { name: /全部引脚/ })).toBeVisible()
   await expect(page.getByRole('tab', { name: /全部引脚/ })).toHaveAttribute('aria-selected', 'true')
   const restored = page.locator('article', { hasText: 'GPIO 17' })
   await expect(restored.getByRole('heading', { name: '摄像头开关' })).toBeVisible()

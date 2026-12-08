@@ -19,27 +19,30 @@ var (
 
 // Device is a persisted Bluetooth device identity.
 type Device struct {
-	ID        string `json:"id"`
-	Name      string `json:"name"`
-	Address   string `json:"address"`
-	Serial    string `json:"serial"`
-	MAC       string `json:"mac"`
-	Type      string `json:"type,omitempty"`
-	Transport string `json:"transport,omitempty"`
+	ID              string `json:"id"`
+	Name            string `json:"name"`
+	Address         string `json:"address"`
+	Serial          string `json:"serial"`
+	MAC             string `json:"mac"`
+	Type            string `json:"type,omitempty"`
+	Transport       string `json:"transport,omitempty"`
+	FirmwareVersion string `json:"firmware_version,omitempty"`
 }
 
 // Candidate is a fan advertisement, not yet verified by a connection.
 type Candidate struct {
 	Device
-	RSSI        int16 `json:"rssi"`
-	Paired      bool  `json:"paired,omitempty"`
-	Unsupported bool  `json:"unsupported,omitempty"`
+	RSSI          int16          `json:"rssi"`
+	Paired        bool           `json:"paired,omitempty"`
+	Unsupported   bool           `json:"unsupported,omitempty"`
+	DeviceProfile *DeviceProfile `json:"device_profile,omitempty"`
 }
 
 type ClassicStatus struct {
-	Name      string `json:"name"`
-	Connected bool   `json:"connected"`
-	Battery   *int   `json:"battery"`
+	Name            string `json:"name"`
+	Connected       bool   `json:"connected"`
+	Battery         *int   `json:"battery"`
+	FirmwareVersion string `json:"firmware_version,omitempty"`
 }
 
 type FanReading struct {
@@ -64,6 +67,10 @@ type Controller interface {
 
 type ClassicController interface {
 	ClassicStatus(context.Context, Device) (ClassicStatus, error)
+}
+
+type AdapterVersionProvider interface {
+	BluetoothVersion(context.Context) (string, error)
 }
 
 type PairingPrompt struct {

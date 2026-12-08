@@ -44,9 +44,12 @@ export class ApiError extends Error {
   }
 }
 
-async function request(path, { method = 'GET', body, timeout = TIMEOUT_MS } = {}) {
+async function request(path, { method = 'GET', body, timeout = TIMEOUT_MS, signal } = {}) {
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), timeout)
+  const abort = () => controller.abort()
+  if (signal?.aborted) abort()
+  else signal?.addEventListener('abort', abort, { once: true })
   let response
   try {
     response = await fetch(path, {
@@ -60,6 +63,7 @@ async function request(path, { method = 'GET', body, timeout = TIMEOUT_MS } = {}
     throw new ApiError(error.name === 'AbortError' ? 'timeout' : 'network')
   } finally {
     clearTimeout(timer)
+    signal?.removeEventListener('abort', abort)
   }
 
   const text = await response.text()
@@ -82,12 +86,17 @@ export function getBluetoothDevices() {
   return request('/api/bluetooth/devices')
 }
 
+export function getBluetoothVersion() {
+  return request('/api/bluetooth/version')
+}
+
 export function scanBluetoothDevices() {
   return request('/api/bluetooth/scan', { method: 'POST', body: {}, timeout: 90000 })
 }
 
-export function discoverBluetoothDevices() {
-  return request('/api/bluetooth/discover', { method: 'POST', body: {}, timeout: 90000 })
+export function discoverBluetoothDevices({ signal, includeAdded = false } = {}) {
+  const query = includeAdded ? '?include_added=true' : ''
+  return request(`/api/bluetooth/discover${query}`, { method: 'POST', body: {}, timeout: 90000, signal })
 }
 
 export function startBluetoothPairing(id, name) {
