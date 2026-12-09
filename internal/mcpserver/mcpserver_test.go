@@ -192,8 +192,14 @@ func TestToolReadOnlyAnnotations(t *testing.T) {
 
 func TestBluetoothSwitchTools(t *testing.T) {
 	panel := newTestPanel(t)
+	if err := panel.store.SetAlias(17, "摄像头"); err != nil {
+		t.Fatal(err)
+	}
 	panel.server.cfg.BluetoothSwitches = func() []BluetoothSwitch {
-		return []BluetoothSwitch{{ID: "fan-id", Name: "Fan", Type: "midea_fan"}}
+		return []BluetoothSwitch{
+			{ID: "fan-id", Name: "Fan", Type: "midea_fan"},
+			{ID: "empty-id", Type: "midea_fan"},
+		}
 	}
 	on := false
 	panel.server.cfg.BluetoothStatus = func(_ context.Context, id string) (bool, error) {
@@ -210,8 +216,12 @@ func TestBluetoothSwitchTools(t *testing.T) {
 		return on, nil
 	}
 	list := callTool[switchList](t, panel.client, "list_switches", nil)
-	if len(list.Switches) == 0 || len(list.BluetoothSwitches) != 1 || list.BluetoothSwitches[0].On != nil {
-		t.Fatalf("switch list = %+v", list)
+	if len(list.Switches) != 1 || list.Switches[0].Alias != "摄像头" || list.Switches[0].Pin != 17 {
+		// 未命名引脚必须被过滤掉，只留下带别名的设备。
+		t.Fatalf("switch list = %+v, want only the aliased pin 17", list)
+	}
+	if len(list.BluetoothSwitches) != 1 || list.BluetoothSwitches[0].On != nil {
+		t.Fatalf("bluetooth list = %+v, want only the named device", list)
 	}
 	got := callTool[bluetoothSwitchResult](t, panel.client, "get_bluetooth_switch", map[string]any{"id": "fan-id"})
 	if got.On {

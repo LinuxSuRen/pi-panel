@@ -21,7 +21,7 @@ import (
 )
 
 const (
-	instructions = "pi-panel 是树莓派设备管理面板。使用 list_switches 查看 GPIO 和蓝牙电子开关；蓝牙状态是上次读取的结果，null 为未知。" +
+	instructions = "pi-panel 是树莓派设备管理面板。使用 list_switches 查看已命名（alias）的 GPIO 开关和蓝牙电子开关；未命名引脚不会列出；蓝牙状态是上次读取的结果，null 为未知。" +
 		"使用 get_bluetooth_switch 和 set_bluetooth_switch 按蓝牙设备 ID 读取或控制，使用 set_switch 按别名或 GPIO 打开/关闭设备，使用 list_sensors 或 read_sensor 读取 DS18B20 温度，" +
 		"使用 get_system_status 查看 SoC 温度、CPU、内存和磁盘，使用 get_system_time 查看系统时间。使用 reboot_system 或 shutdown_system 请求本机重启或关机，并在面板确认页面输入密码。设备状态中的 on 已按“低电平开启”反相语义换算，" +
 		"level 始终是物理电平。"
@@ -119,7 +119,7 @@ func (s *Server) registerTools() {
 	mcp.AddTool(s.server, &mcp.Tool{
 		Name:        "list_switches",
 		Title:       "列出电子开关",
-		Description: "列出 GPIO 开关，以及 bluetooth_switches 中支持开关的蓝牙设备。蓝牙状态为上次读取结果，null 表示未知。",
+		Description: "列出已设置别名的 GPIO 开关，以及 bluetooth_switches 中支持开关的蓝牙设备。未命名的引脚不会出现在列表中；可用别名来自 alias 字段。蓝牙状态为上次读取结果，null 表示未知。",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
 	}, s.listSwitches)
 	mcp.AddTool(s.server, &mcp.Tool{
@@ -325,10 +325,21 @@ func (s *Server) getSystemTime(_ context.Context, _ *mcp.CallToolRequest, _ stru
 func (s *Server) listSwitches(_ context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, switchList, error) {
 	out := switchList{Switches: make([]switchInfo, 0), BluetoothSwitches: []BluetoothSwitch{}}
 	for _, pin := range board.Pins() {
-		out.Switches = append(out.Switches, s.switchInfo(pin.BCM))
+		info := s.switchInfo(pin.BCM)
+		// 只返回带别名的开关：未命名的裸引脚对调用方没有可引用的名称，
+		// 留在列表里只会让真正的设备被淹没。
+		if info.Alias == "" {
+			continue
+		}
+		out.Switches = append(out.Switches, info)
 	}
 	if s.cfg.BluetoothSwitches != nil {
-		out.BluetoothSwitches = s.cfg.BluetoothSwitches()
+		for _, device := range s.cfg.BluetoothSwitches() {
+			if device.Name == "" && device.Error == "" {
+				continue
+			}
+			out.BluetoothSwitches = append(out.BluetoothSwitches, device)
+		}
 	}
 	return nil, out, nil
 }
