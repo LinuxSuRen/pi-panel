@@ -89,7 +89,8 @@ const topologyLayout = computed(() => {
 const typeNames = {
   midea_ac: '美的空调', headphones: '耳机', phone: '手机', computer: '电脑',
   network: '网络设备', audio: '音频设备', peripheral: '外设', imaging: '影像设备',
-  wearable: '穿戴设备', toy: '玩具', health: '健康设备', unknown: '未知类型'
+  wearable: '穿戴设备', toy: '玩具', health: '健康设备', xiaomi_battery: '小米电池',
+  unknown: '未知类型'
 }
 
 function typeName(item) {
@@ -97,7 +98,9 @@ function typeName(item) {
 }
 
 function profileConfidenceName(confidence) {
-  return confidence === 'name_match' ? '名称匹配（未验证设备真伪）' : '推测，建议核实'
+  if (confidence === 'name_match') return '名称匹配（未验证设备真伪）'
+  if (confidence === 'vendor_beacon') return '厂商广播识别（未验证设备真伪）'
+  return '推测，建议核实'
 }
 
 function topologyName(item) {
@@ -129,6 +132,7 @@ const deviceDetails = computed(() => {
     connected: '连接状态',
     battery: '电量',
     power: '电源状态',
+    present: '在场状态',
     speed_raw: '疑似速度字段'
   }
   const rows = []
@@ -138,9 +142,13 @@ const deviceDetails = computed(() => {
     seen.add(label)
     rows.push({ key: `${rows.length}-${key}`, label, value: formatDetailValue(key, value, item) })
   }
+  if (item.type === 'xiaomi_battery') {
+    add('serial', item.serial, '产品 ID')
+  }
 
   for (const [key, value] of Object.entries(item)) {
     if (key === 'last_status' || key === 'status_error' || key === 'status_pending' || key === 'device_profile') continue
+    if (item.type === 'xiaomi_battery' && key === 'serial') continue
     add(key, value)
   }
 
@@ -178,6 +186,7 @@ function formatDetailValue(key, value, item) {
   if (key === 'paired' || key === 'connected') return value ? '是' : '否'
   if (key === 'unsupported') return value ? '是' : '否'
   if (key === 'power') return value ? '已开启' : '已关闭'
+  if (key === 'present') return value ? '在场广播中' : '已离场（未发现广播）'
   if (typeof value === 'object') return JSON.stringify(value)
   return String(value)
 }
@@ -186,6 +195,36 @@ async function showDetails(item) {
   selectedDevice.value = { ...item }
   await nextTick()
   if (detailDialog.value && !detailDialog.value.open) detailDialog.value.showModal()
+}
+
+const selectedIsAdded = computed(() => {
+  const item = selectedDevice.value
+  return !!item && devices.value.some(device => device.id === item.id)
+})
+
+const canAddSelected = computed(() => {
+  const item = selectedDevice.value
+  if (!item || selectedIsAdded.value) return false
+  if (item.unsupported) return false
+  return candidates.value.some(candidate => candidate.id === item.id)
+})
+
+const addSelectedLabel = computed(() => {
+  const item = selectedDevice.value
+  if (!item) return '添加到当前工具'
+  if (item.type === 'xiaomi_battery') return '添加到当前工具'
+  if (item.serial) return '验证并添加到当前工具'
+  return '配对并添加到当前工具'
+})
+
+async function addSelected() {
+  const item = selectedDevice.value
+  if (!item || busy.value) return
+  if (!names.value[item.id]) {
+    names.value = { ...names.value, [item.id]: item.name }
+  }
+  detailDialog.value?.close()
+  await add(item)
 }
 
 function onDetailBackdrop(event) {
@@ -300,14 +339,15 @@ function stopTopology() {
 
 async function add(item) {
   if (busy.value) return
-  if (item.type && item.type !== 'midea_ac') {
+  if (item.type && item.type !== 'midea_ac' && item.type !== 'xiaomi_battery') {
     await pair(item)
     return
   }
   busy.value = true
   error.value = ''
   try {
-    const result = await addBluetoothDevice(item.id, names.value[item.id])
+    const name = names.value[item.id] || item.name
+    const result = await addBluetoothDevice(item.id, name)
     states.value = { ...states.value, [item.id]: result }
     candidates.value = candidates.value.filter(candidate => candidate.id !== item.id)
     await load()
@@ -466,6 +506,7 @@ onBeforeUnmount(() => {
             <div class="sensor-row__meta">{{ typeName(item) }}<template v-if="item.serial"> · {{ item.serial }}</template></div>
             <div class="sensor-row__meta">设备固件版本：{{ states[item.id]?.firmware_version || item.firmware_version || '系统未提供' }}</div>
             <div v-if="item.type === 'midea_ac'" class="sensor-row__meta">空调开关可能影响无法读取的高级设置</div>
+            <div v-if="item.type === 'xiaomi_battery'" class="sensor-row__meta">电池设备仅广播在场状态，不支持远程开关机</div>
             <div v-if="item.type && item.type !== 'midea_ac' && states[item.id]" class="sensor-row__meta">设备名称：{{ states[item.id].name }}</div>
           </div>
           <div class="sensor-row__reading">
@@ -474,6 +515,9 @@ onBeforeUnmount(() => {
             <template v-else-if="!item.type || item.type === 'midea_ac'">
               {{ typeof states[item.id]?.power !== 'boolean' ? '状态未知' : (states[item.id].power ? '已开启' : '已关闭') }}
               <span v-if="!item.type && states[item.id]?.speed_raw != null"> · 疑似速度字段：{{ states[item.id].speed_raw }}（档位未确认）</span>
+            </template>
+            <template v-else-if="item.type === 'xiaomi_battery'">
+              {{ typeof states[item.id]?.present !== 'boolean' ? '状态未知' : (states[item.id].present ? '在场广播中' : '已离场（未发现广播）') }}
             </template>
             <template v-else-if="!states[item.id]">状态未知</template>
             <template v-else>
@@ -555,7 +599,7 @@ onBeforeUnmount(() => {
             </label>
           </div>
           <button class="btn btn--primary btn--sm" type="button" :disabled="busy || item.unsupported || devices.some(device => device.id === item.id)" @click="add(item)">
-            {{ devices.some(device => device.id === item.id) ? '已添加' : (item.unsupported ? '暂不支持配对' : (item.serial ? '验证并添加' : '配对并添加')) }}
+            {{ devices.some(device => device.id === item.id) ? '已添加' : (item.unsupported ? '暂不支持配对' : (item.type === 'xiaomi_battery' ? '添加' : (item.serial ? '验证并添加' : '配对并添加'))) }}
           </button>
         </article>
       </div>
@@ -606,7 +650,13 @@ onBeforeUnmount(() => {
             rel="noopener noreferrer"
           >{{ source.label }}</a>
         </div>
+        <label v-if="canAddSelected" class="field bluetooth-name">
+          设备名称
+          <input v-model="names[selectedDevice.id]" maxlength="32" :disabled="busy" />
+        </label>
         <footer class="modal__foot">
+          <button v-if="canAddSelected" class="btn btn--primary" type="button" :disabled="busy" @click="addSelected">{{ addSelectedLabel }}</button>
+          <span v-else-if="selectedIsAdded" class="muted">已添加到当前工具</span>
           <span class="spacer"></span>
           <button class="btn btn--ghost" type="button" @click="detailDialog.close()">关闭</button>
         </footer>

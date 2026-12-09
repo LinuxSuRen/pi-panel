@@ -116,6 +116,14 @@ func (s *Server) beginBluetoothStatus(id string) uint64 {
 }
 
 func (s *Server) readBluetoothStatus(ctx context.Context, device bluetooth.Device) (any, *bool, error) {
+	if device.Type == "xiaomi_battery" {
+		reader, ok := s.cfg.Bluetooth.(bluetooth.BeaconPresenceReader)
+		if !ok {
+			return nil, nil, bluetooth.ErrUnavailable
+		}
+		present, err := reader.ReadBeaconPresence(ctx, device)
+		return map[string]any{"present": present}, nil, err
+	}
 	if device.Type != "" && device.Type != "midea_ac" {
 		classic, ok := s.cfg.Bluetooth.(bluetooth.ClassicController)
 		if !ok {
@@ -302,6 +310,26 @@ func (s *Server) handleBluetoothAdd(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeData(w, http.StatusOK, map[string]any{"device": device, "verified": true})
+		return
+	}
+	if device.Type == "xiaomi_battery" {
+		reader, ok := s.cfg.Bluetooth.(bluetooth.BeaconPresenceReader)
+		if !ok {
+			writeBluetoothError(w, bluetooth.ErrUnavailable)
+			return
+		}
+		present, err := reader.ReadBeaconPresence(ctx, device)
+		if err != nil {
+			writeBluetoothError(w, err)
+			return
+		}
+		if err = s.cfg.Store.AddBluetoothDevice(device); err != nil {
+			writeBluetoothError(w, err)
+			return
+		}
+		revision := s.beginBluetoothStatus(device.ID)
+		s.recordBluetoothStatus(device, revision, map[string]any{"present": present}, nil, nil)
+		writeData(w, http.StatusOK, map[string]any{"device": device, "present": present})
 		return
 	}
 	if device.Type != "" {

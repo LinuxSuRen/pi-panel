@@ -136,11 +136,13 @@ func (n *native) scanLocked(parent context.Context, includeOther bool) ([]Candid
 	}()
 	var resultsMu sync.Mutex
 	type observed struct {
-		serial string
-		mac    string
-		rssi   int16
-		name   string
-		kind   string
+		serial        string
+		mac           string
+		rssi          int16
+		name          string
+		kind          string
+		xiaomiMac     string
+		xiaomiProduct string
 	}
 	results := make(map[string]observed)
 	err := n.adapter.Scan(func(_ *ble.Adapter, r ble.ScanResult) {
@@ -161,6 +163,17 @@ func (n *native) scanLocked(parent context.Context, includeOther bool) ([]Candid
 			resultsMu.Unlock()
 		}
 		for _, data := range r.ManufacturerData() {
+			if data.CompanyID == xiaomiCompanyID {
+				if mac, product, ok := parseXiaomiBeacon(data.Data); ok {
+					resultsMu.Lock()
+					current := results[address]
+					current.xiaomiMac, current.xiaomiProduct = mac, product
+					current.rssi = r.RSSI
+					results[address] = current
+					resultsMu.Unlock()
+				}
+				continue
+			}
 			if data.CompanyID != 0x06a8 {
 				continue
 			}
@@ -198,6 +211,13 @@ func (n *native) scanLocked(parent context.Context, includeOther bool) ([]Candid
 	defer resultsMu.Unlock()
 	out := make([]Candidate, 0, len(results))
 	for address, current := range results {
+		if current.xiaomiMac != "" && includeOther {
+			device := xiaomiBatteryDevice(address, current.xiaomiMac, current.xiaomiProduct)
+			if Validate(device) == nil {
+				out = append(out, Candidate{Device: device, RSSI: current.rssi})
+				continue
+			}
+		}
 		device := Device{ID: current.mac, Name: "美的蓝牙风扇", Address: address, Serial: current.serial, MAC: current.mac}
 		if len(current.serial) == 14 && current.serial[8:10] == "AC" {
 			device.Name = "美的蓝牙空调"
@@ -399,6 +419,34 @@ func (n *native) operate(ctx context.Context, d Device, desired *bool) (reading 
 func (n *native) Status(ctx context.Context, d Device) (bool, error) {
 	status, err := n.runOperation(ctx, d, nil)
 	return status.Power, err
+}
+
+// ReadBeaconPresence reports whether the Xiaomi battery beacon is still
+// advertising nearby. The beacon cannot be connected to, so a passive
+// scan is the only way to observe it.
+func (n *native) ReadBeaconPresence(ctx context.Context, d Device) (bool, error) {
+	if d.Type != xiaomiBatteryType {
+		return false, ErrUnsupported
+	}
+	select {
+	case n.gate <- struct{}{}:
+		defer func() { <-n.gate }()
+	case <-ctx.Done():
+		return false, ctx.Err()
+	}
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	candidates, err := n.scanLocked(ctx, true)
+	if err != nil {
+		return false, err
+	}
+	for _, candidate := range candidates {
+		if candidate.ID == d.ID {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func (n *native) ReadFan(ctx context.Context, d Device) (FanReading, error) {
