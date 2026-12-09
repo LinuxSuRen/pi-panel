@@ -4,6 +4,7 @@ E2E_DIR := e2e
 VERSION ?= $(shell git describe --tags --dirty 2>/dev/null || echo dev)
 COMMIT ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo none)
 DATE ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
+CGO_ENABLED ?= $(if $(filter darwin,$(shell go env GOOS)),1,0)
 LDFLAGS := -s -w -X main.version=$(VERSION) -X main.commit=$(COMMIT) -X main.date=$(DATE)
 
 .PHONY: help setup build build-web build-go run serve mock test test-go test-web e2e screenshots lint fmt clean
@@ -20,7 +21,7 @@ build-web: ## 构建 Vue 前端到 web/dist
 
 build-go: ## 编译内嵌前端的单二进制
 	@mkdir -p bin
-	CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)" -o $(BINARY) .
+	CGO_ENABLED=$(CGO_ENABLED) go build -trimpath -ldflags "$(LDFLAGS)" -o $(BINARY) .
 
 build: build-web build-go ## 构建前端与后端
 

@@ -152,7 +152,7 @@ func TestToolsAreRegistered(t *testing.T) {
 		names[tool.Name] = true
 	}
 	for _, want := range []string{
-		"list_switches", "get_switch", "set_switch", "set_switch_temporary",
+		"list_switches", "get_switch", "set_switch", "set_switch_temporary", "get_bluetooth_switch", "set_bluetooth_switch",
 		"list_sensors", "read_sensor", "discover_sensors", "get_system_status", "get_system_time", "reboot_system", "shutdown_system",
 	} {
 		if !names[want] {
@@ -169,6 +169,7 @@ func TestToolReadOnlyAnnotations(t *testing.T) {
 	}
 	readOnly := map[string]bool{
 		"list_switches": true, "get_switch": true, "list_sensors": true,
+		"get_bluetooth_switch": true, "set_bluetooth_switch": false,
 		"read_sensor": true, "discover_sensors": true, "get_system_status": true, "get_system_time": true,
 		"set_switch": false, "set_switch_temporary": false, "reboot_system": false, "shutdown_system": false,
 	}
@@ -186,6 +187,52 @@ func TestToolReadOnlyAnnotations(t *testing.T) {
 	}
 	if len(readOnly) != 0 {
 		t.Fatalf("missing tools: %v", readOnly)
+	}
+}
+
+func TestBluetoothSwitchTools(t *testing.T) {
+	panel := newTestPanel(t)
+	if err := panel.store.SetAlias(17, "摄像头"); err != nil {
+		t.Fatal(err)
+	}
+	panel.server.cfg.BluetoothSwitches = func() []BluetoothSwitch {
+		return []BluetoothSwitch{
+			{ID: "fan-id", Name: "Fan", Type: "midea_fan"},
+			{ID: "empty-id", Type: "midea_fan"},
+		}
+	}
+	on := false
+	panel.server.cfg.BluetoothStatus = func(_ context.Context, id string) (bool, error) {
+		if id != "fan-id" {
+			return false, errors.New("unknown device")
+		}
+		return on, nil
+	}
+	panel.server.cfg.BluetoothSet = func(ctx context.Context, id string, value bool) (bool, error) {
+		if _, err := panel.server.cfg.BluetoothStatus(ctx, id); err != nil {
+			return false, err
+		}
+		on = value
+		return on, nil
+	}
+	list := callTool[switchList](t, panel.client, "list_switches", nil)
+	if len(list.Switches) != 1 || list.Switches[0].Alias != "摄像头" || list.Switches[0].Pin != 17 {
+		// 未命名引脚必须被过滤掉，只留下带别名的设备。
+		t.Fatalf("switch list = %+v, want only the aliased pin 17", list)
+	}
+	if len(list.BluetoothSwitches) != 1 || list.BluetoothSwitches[0].On != nil {
+		t.Fatalf("bluetooth list = %+v, want only the named device", list)
+	}
+	got := callTool[bluetoothSwitchResult](t, panel.client, "get_bluetooth_switch", map[string]any{"id": "fan-id"})
+	if got.On {
+		t.Fatal("fan unexpectedly on")
+	}
+	got = callTool[bluetoothSwitchResult](t, panel.client, "set_bluetooth_switch", map[string]any{"id": "fan-id", "on": true})
+	if !got.On || !on {
+		t.Fatal("fan was not turned on")
+	}
+	if msg := callToolError(t, panel.client, "set_bluetooth_switch", map[string]any{"id": "missing", "on": true}); !strings.Contains(msg, "unknown device") {
+		t.Fatalf("missing device error = %q", msg)
 	}
 }
 

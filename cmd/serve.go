@@ -190,11 +190,12 @@ func runServe(ctx context.Context, info BuildInfo, opts *serveOptions) error {
 	if err != nil {
 		return fmt.Errorf("监听 %s: %w", opts.listen, err)
 	}
+	srv.StartBluetoothStatusRefresh(runCtx)
 	httpServer := &http.Server{
 		Handler:           srv.Handler(),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       15 * time.Second,
-		WriteTimeout:      30 * time.Second,
+		WriteTimeout:      90 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}
 	serveErr := make(chan error, 1)
@@ -226,6 +227,7 @@ func runServe(ctx context.Context, info BuildInfo, opts *serveOptions) error {
 		}
 	}
 
+	stop()
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if err := httpServer.Shutdown(shutdownCtx); err != nil {
