@@ -17,6 +17,9 @@ async function loginWith(page, password, { blockStream = true } = {}) {
 }
 
 async function expectDashboard(page) {
+  // 视图会持久化到 localStorage，重载后可能停留在 GPIO 等其他视图；
+  // 先回到首页再断言仪表盘内容。
+  await page.getByRole('button', { name: '首页' }).click()
   await expect(page.getByRole('heading', { name: '面板概览' })).toBeVisible()
   await expect(page.getByText('个引脚已开启')).toBeVisible()
 }
@@ -170,7 +173,6 @@ test('temporary switch and scheduled task page', async ({ page }) => {
   await row.getByRole('button', { name: '删除' }).click()
   await expect(row).toHaveCount(0)
 
-  await page.getByRole('button', { name: '返回面板' }).click()
   await expectDashboard(page)
 })
 
@@ -325,7 +327,7 @@ test('dashboard shows host usage and managed sensors', async ({ page }) => {
   await expect(row).toContainText('GPIO 4')
   await expect(row).toContainText('23.5°C')
 
-  await page.getByRole('button', { name: '返回面板' }).click()
+  await page.getByRole('button', { name: '首页' }).click()
   await expect(page.locator('.sensor-reading', { hasText: '环境温度' })).toContainText('23.5°C')
 
   await page.getByRole('button', { name: '传感器', exact: true }).click()
@@ -436,7 +438,7 @@ test('dashboard shows named switches even when they are off', async ({ page }) =
   if ((await gpioSwitch.getAttribute('aria-checked')) === 'true') await gpioSwitch.click()
   await expect(gpioSwitch).toHaveAttribute('aria-checked', 'false')
 
-  await page.getByRole('button', { name: '返回面板' }).click()
+  await page.getByRole('button', { name: '首页' }).click()
   const row = page.locator('.switch-row', { hasText: '仪表灯' })
   await expect(row).toBeVisible()
   await expect(row).toContainText('已关闭')
