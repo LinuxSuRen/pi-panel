@@ -3,6 +3,7 @@
 package bluetooth
 
 import (
+	"bytes"
 	"testing"
 
 	"github.com/godbus/dbus/v5"
@@ -50,5 +51,17 @@ func TestLinuxClassicRecords(t *testing.T) {
 	}
 	if records := linuxClassicRecords(objects, true); len(records) != 2 {
 		t.Fatalf("including unpaired: %#v", records)
+	}
+}
+
+func TestBtmgmtVersionPattern(t *testing.T) {
+	sample := []byte("Index list with 1 item\nhci0:\tPrimary controller\n\taddr F4:4E:FC:2D:F2:AC version 12 manufacturer 992 class 0x400000\n")
+	match := btmgmtVersionPattern.FindSubmatch(bytes.TrimSpace(sample))
+	if match == nil {
+		t.Fatal("version not found in btmgmt output")
+	}
+	version, ok := bluetoothVersionForHCI(12)
+	if string(match[1]) != "12" || !ok || version != "5.3" {
+		t.Fatalf("btmgmt parse = %q %q %v", match[1], version, ok)
 	}
 }
