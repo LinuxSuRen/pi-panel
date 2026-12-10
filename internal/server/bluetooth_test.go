@@ -239,6 +239,9 @@ type fakeBluetooth struct {
 	err        error
 	on         bool
 	present    bool
+
+	scanMu  sync.Mutex
+	scanErr error
 }
 
 func (f *fakeBluetooth) ReadBeaconPresence(_ context.Context, d bluetooth.Device) (bool, error) {

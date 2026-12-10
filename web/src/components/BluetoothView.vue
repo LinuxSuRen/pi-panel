@@ -3,7 +3,9 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import {
   addBluetoothDevice, deleteBluetoothDevice, getBluetoothDevices, getBluetoothVersion,
   getBluetoothStatus, discoverBluetoothDevices, setBluetoothPower,
-  startBluetoothPairing, getBluetoothPairing, replyBluetoothPairing, cancelBluetoothPairing
+  startBluetoothScan, heartbeatBluetoothScan,
+  startBluetoothPairing, getBluetoothPairing, replyBluetoothPairing, cancelBluetoothPairing,
+  ApiError
 } from '../api'
 import { notify } from '../toast'
 
@@ -24,6 +26,7 @@ const unnamedTopologyCount = computed(() => candidates.value.filter(item => !has
 const states = ref({})
 const busy = ref(false)
 const scanned = ref(false)
+const scanning = ref(false)
 const topologyActive = ref(false)
 const topologyScanning = ref(false)
 const error = ref('')
@@ -37,6 +40,8 @@ let disposed = false
 let refreshTimer
 let topologyTimer
 let topologyController
+let scanStream = null
+let heartbeatTimer = null
 
 function hasBluetoothName(item) {
   if (typeof item.name !== 'string') return false
@@ -274,21 +279,76 @@ async function loadBluetoothVersion() {
   }
 }
 
-async function scan() {
-  if (busy.value || topologyActive.value) return
-  busy.value = true
+// startScan keeps a background scan session alive: the server scans
+// continuously, streams every device as soon as it is observed and stops on
+// its own once the page stops sending heartbeats.
+async function startScan() {
+  if (scanning.value || busy.value || topologyActive.value) return
   error.value = ''
   candidates.value = []
-  scanned.value = false
+  names.value = {}
+  scanned.value = true
+  scanning.value = true
   try {
-    candidates.value = await discoverBluetoothDevices()
-    scanned.value = true
-    names.value = Object.fromEntries(candidates.value.map(item => [item.id, item.name]))
+    await startBluetoothScan()
   } catch (err) {
+    scanning.value = false
+    scanned.value = false
     showError(err)
-  } finally {
-    busy.value = false
+    return
   }
+  openScanStream()
+  heartbeatTimer = setInterval(() => {
+    heartbeatBluetoothScan().catch(err => {
+      if (err.code === 'unauthorized' || err.code === 'password_change_required') {
+        emit('auth-error', err)
+        stopScan()
+      }
+    })
+  }, 3000)
+}
+
+function openScanStream() {
+  scanStream?.close()
+  scanStream = new EventSource('/api/bluetooth/scan/stream')
+  scanStream.addEventListener('snapshot', event => {
+    const payload = JSON.parse(event.data)
+    candidates.value = payload.devices || []
+    for (const item of candidates.value) {
+      if (names.value[item.id] == null) names.value = { ...names.value, [item.id]: item.name }
+    }
+    if (!payload.active) stopScan()
+  })
+  scanStream.addEventListener('device', event => {
+    const device = JSON.parse(event.data).device
+    if (candidates.value.some(item => item.id === device.id)) {
+      candidates.value = candidates.value.map(item => item.id === device.id ? device : item)
+    } else {
+      candidates.value = [...candidates.value, device]
+      if (names.value[device.id] == null) {
+        names.value = { ...names.value, [device.id]: device.name }
+      }
+    }
+  })
+  scanStream.addEventListener('removed', event => {
+    const id = JSON.parse(event.data).id
+    candidates.value = candidates.value.filter(item => item.id !== id)
+  })
+  scanStream.addEventListener('failure', event => {
+    const payload = JSON.parse(event.data)
+    showError(new ApiError(payload.code))
+  })
+  scanStream.addEventListener('stopped', () => stopScan())
+}
+
+function stopScan() {
+  scanning.value = false
+  if (heartbeatTimer) {
+    clearInterval(heartbeatTimer)
+    heartbeatTimer = null
+  }
+  scanStream?.close()
+  scanStream = null
 }
 
 async function refreshTopology() {
@@ -320,7 +380,7 @@ async function refreshTopology() {
 }
 
 function startTopology() {
-  if (busy.value || topologyActive.value) return
+  if (busy.value || topologyActive.value || scanning.value) return
   error.value = ''
   candidates.value = []
   scanned.value = true
@@ -476,6 +536,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   disposed = true
   clearTimeout(refreshTimer)
+  stopScan()
   stopTopology()
   if (pairing.value?.state === 'pairing') {
     cancelBluetoothPairing(pairing.value.id).catch(err => console.error('取消蓝牙配对失败', err))
@@ -493,8 +554,10 @@ onBeforeUnmount(() => {
           <p class="muted">本机适配器协议版本：{{ bluetoothVersionError || bluetoothVersion || '当前系统未提供' }}</p>
         </div>
         <div class="sensor-row__actions">
-          <button class="btn btn--primary btn--sm" type="button" :disabled="busy || topologyActive" @click="scan">扫描蓝牙设备</button>
-          <button class="btn btn--ghost btn--sm" type="button" :disabled="busy || topologyActive" @click="startTopology">查看蓝牙拓扑</button>
+          <button class="btn btn--primary btn--sm" type="button" :disabled="busy || topologyActive" @click="scanning ? stopScan() : startScan()">
+            {{ scanning ? '停止扫描' : '扫描蓝牙设备' }}
+          </button>
+          <button class="btn btn--ghost btn--sm" type="button" :disabled="busy || scanning" @click="startTopology">查看蓝牙拓扑</button>
         </div>
       </div>
       <p v-if="error" class="settings-hint" role="alert">{{ error }}</p>
@@ -578,6 +641,10 @@ onBeforeUnmount(() => {
     </section>
     <section v-else-if="scanned" class="panel-card">
       <h2>扫描结果</h2>
+      <p class="muted" role="status">
+        <template v-if="scanning">正在连续扫描，发现设备即显示；已发现 {{ visibleCandidates.length }} 台。点击「停止扫描」或离开本页后，后端会自动停止扫描。</template>
+        <template v-else>扫描已停止，以下为后端缓存的结果。</template>
+      </p>
       <p class="muted">请确认设备属于你，并将需要配对的设备设为可发现状态。类型根据广播或设备类别识别，无法识别时显示未知类型。美的空调通过协议握手验证，不使用系统配对。</p>
       <label class="field field--check">
         <input v-model="showUnsupported" type="checkbox" />

@@ -225,6 +225,21 @@ func (s *Server) writeBluetoothCandidates(w http.ResponseWriter, devices []bluet
 }
 
 func (s *Server) writeBluetoothCandidatesWithOptions(w http.ResponseWriter, devices []bluetooth.Candidate, includeAdded bool) {
+	available, addable, err := s.mergeBluetoothCandidates(devices, includeAdded)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "bluetooth_profile_database_error")
+		return
+	}
+	s.bluetoothMu.Lock()
+	s.bluetoothCandidates = addable
+	s.bluetoothMu.Unlock()
+	writeData(w, http.StatusOK, available)
+}
+
+// mergeBluetoothCandidates deduplicates a discovery result, attaches the
+// device profile database entries and splits the result into the visible list
+// and the map of devices that can still be added to the panel.
+func (s *Server) mergeBluetoothCandidates(devices []bluetooth.Candidate, includeAdded bool) ([]bluetooth.Candidate, map[string]bluetooth.Candidate, error) {
 	added := make(map[string]struct{})
 	for _, device := range s.cfg.Store.BluetoothDevices() {
 		added[device.ID] = struct{}{}
@@ -249,9 +264,7 @@ func (s *Server) writeBluetoothCandidatesWithOptions(w http.ResponseWriter, devi
 	for _, device := range unique {
 		profile, err := bluetooth.DeviceProfileForName(device.Name)
 		if err != nil {
-			slog.Error("读取蓝牙设备信息数据库失败", "error", err)
-			writeError(w, http.StatusInternalServerError, "bluetooth_profile_database_error")
-			return
+			return nil, nil, err
 		}
 		device.DeviceProfile = profile
 		_, isAdded := added[device.ID]
@@ -262,10 +275,7 @@ func (s *Server) writeBluetoothCandidatesWithOptions(w http.ResponseWriter, devi
 			available = append(available, device)
 		}
 	}
-	s.bluetoothMu.Lock()
-	s.bluetoothCandidates = addable
-	s.bluetoothMu.Unlock()
-	writeData(w, http.StatusOK, available)
+	return available, addable, nil
 }
 
 func (s *Server) handleBluetoothAdd(w http.ResponseWriter, r *http.Request) {
@@ -524,20 +534,30 @@ func (s *Server) setBluetoothSwitch(ctx context.Context, id string, on bool) (bo
 }
 
 func writeBluetoothError(w http.ResponseWriter, err error) {
+	status, code := bluetoothErrorStatusAndCode(err)
+	if status == http.StatusInternalServerError || status == http.StatusBadGateway {
+		slog.Error("bluetooth operation", "error", err)
+	} else {
+		slog.Warn("bluetooth unavailable", "error", err)
+	}
+	writeError(w, status, code)
+}
+
+// bluetoothErrorStatusAndCode maps a bluetooth error to the stable HTTP
+// status and error code shown to the user.
+func bluetoothErrorStatusAndCode(err error) (int, string) {
 	switch {
 	case errors.Is(err, bluetooth.ErrUnavailable):
-		slog.Warn("bluetooth unavailable", "error", err)
-		writeError(w, http.StatusServiceUnavailable, "bluetooth_unavailable")
+		return http.StatusServiceUnavailable, "bluetooth_unavailable"
 	case errors.Is(err, bluetooth.ErrUnsupported):
-		writeError(w, http.StatusBadRequest, "bluetooth_unsupported")
+		return http.StatusBadRequest, "bluetooth_unsupported"
 	case errors.Is(err, bluetooth.ErrUnsafeSettings):
-		writeError(w, http.StatusConflict, "bluetooth_unsafe_settings")
+		return http.StatusConflict, "bluetooth_unsafe_settings"
 	case errors.Is(err, bluetooth.ErrNotFound), errors.Is(err, store.ErrBluetoothMissing):
-		writeError(w, http.StatusNotFound, "bluetooth_not_found")
+		return http.StatusNotFound, "bluetooth_not_found"
 	case errors.Is(err, store.ErrBluetoothConflict):
-		writeError(w, http.StatusConflict, "bluetooth_conflict")
+		return http.StatusConflict, "bluetooth_conflict"
 	default:
-		slog.Error("bluetooth operation", "error", err)
-		writeError(w, http.StatusBadGateway, "bluetooth_failed")
+		return http.StatusBadGateway, "bluetooth_failed"
 	}
 }

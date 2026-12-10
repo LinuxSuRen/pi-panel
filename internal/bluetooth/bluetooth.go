@@ -92,6 +92,12 @@ type BLEDiscoverer interface {
 	DiscoverBLE(context.Context) ([]Candidate, error)
 }
 
+// BLEStreamDiscoverer discovers BLE devices and reports each device as soon
+// as it is observed instead of waiting for the whole scan window to finish.
+type BLEStreamDiscoverer interface {
+	DiscoverBLEStream(ctx context.Context, observer func(Candidate)) ([]Candidate, error)
+}
+
 // BeaconPresenceReader reports whether a battery-powered beacon device is
 // currently advertising nearby. Such devices cannot be connected to.
 type BeaconPresenceReader interface {

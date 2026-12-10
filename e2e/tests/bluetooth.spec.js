@@ -1,5 +1,16 @@
 import { expect, test } from '@playwright/test'
 
+function scanStreamResponse(route, devices, { failure } = {}) {
+  const events = [['snapshot', { active: true, scanning: false, devices }]]
+  if (failure) events.push(['failure', { code: failure }])
+  const body = events.map(([name, data]) => `event: ${name}\ndata: ${JSON.stringify(data)}\n\n`).join('')
+  return route.fulfill({
+    status: 200,
+    headers: { 'Content-Type': 'text/event-stream; charset=utf-8' },
+    body
+  })
+}
+
 test('shows statuses read by the server at startup', async ({ page }) => {
   let requests = 0
   await page.route('**/api/**', route => {
@@ -89,7 +100,9 @@ test('discovers, adds, controls and removes a Bluetooth fan', async ({ page }) =
     else if (path === '/api/sensors') data = { sensors: [] }
     else if (path === '/api/metrics') data = {}
     else if (path === '/api/dashboard') data = { bluetooth_switches: [] }
-    else if (path === '/api/bluetooth/discover') data = [candidate]
+    else if (path === '/api/bluetooth/scan/start') data = { active: true, scanning: true, devices: saved ? [] : [candidate] }
+    else if (path === '/api/bluetooth/scan/heartbeat') return route.fulfill({ status: 204 })
+    else if (path === '/api/bluetooth/scan/stream') return scanStreamResponse(route, saved ? [] : [candidate])
     else if (path === '/api/bluetooth/devices' && method === 'GET') data = saved ? [candidate] : []
     else if (path === '/api/bluetooth/devices' && method === 'POST') {
       saved = true
@@ -127,9 +140,10 @@ test('shows an explicit message when Bluetooth is unavailable', async ({ page })
   await page.route('**/api/**', route => {
     const path = new URL(route.request().url()).pathname
     if (path === '/api/dashboard/stream') return route.abort()
-    if (path === '/api/bluetooth/discover') {
+    if (path === '/api/bluetooth/scan/start') {
       return route.fulfill({ status: 503, json: { error: { code: 'bluetooth_unavailable' } } })
     }
+    if (path === '/api/bluetooth/scan/stream') return scanStreamResponse(route, [])
     const data = path === '/api/me' ? { username: 'admin', must_change_password: false }
       : path === '/api/gpios' || path === '/api/bluetooth/devices' ? []
         : {}
@@ -158,7 +172,9 @@ test('confirms a pairing code and displays headset battery', async ({ page }) =>
     let data
     if (path === '/api/me') data = { username: 'admin', must_change_password: false }
     else if (path === '/api/gpios') data = []
-    else if (path === '/api/bluetooth/discover') data = saved ? [] : [candidate]
+    else if (path === '/api/bluetooth/scan/start') data = { active: true, scanning: true, devices: saved ? [] : [candidate] }
+    else if (path === '/api/bluetooth/scan/heartbeat') return route.fulfill({ status: 204 })
+    else if (path === '/api/bluetooth/scan/stream') return scanStreamResponse(route, saved ? [] : [candidate])
     else if (path === '/api/bluetooth/devices' && method === 'GET') data = saved ? [candidate] : []
     else if (path === '/api/bluetooth/pairings' && method === 'POST') {
       data = { id: 'test-pairing', state: 'pairing', device: candidate, prompt: null }
@@ -195,8 +211,9 @@ test('confirms a pairing code and displays headset battery', async ({ page }) =>
   await expect(device).toContainText('电量：42%')
   await expect(device).toContainText('设备固件版本：1.4.12')
   await expect(device.getByRole('button', { name: '开启', exact: true })).toHaveCount(0)
+  await page.getByRole('button', { name: '停止扫描' }).click()
   await page.getByRole('button', { name: '扫描蓝牙设备' }).click()
-  await expect(page.getByText(/未发现尚未添加的设备/)).toBeVisible()
+  await expect(page.getByText('未发现尚未添加的设备，请确认设备可发现且距离足够近后重试。')).toBeVisible()
 })
 
 test('identifies a Midea air conditioner and reports unsupported BLE pairing', async ({ page }) => {
@@ -211,10 +228,12 @@ test('identifies a Midea air conditioner and reports unsupported BLE pairing', a
     if (path === '/api/dashboard/stream') return route.abort()
     if (path === '/api/me') data = { username: 'admin', must_change_password: false }
     else if (path === '/api/gpios') data = []
-    else if (path === '/api/bluetooth/discover') {
+    else if (path === '/api/bluetooth/scan/start') {
       scans++
-      data = [ac, unknown]
+      data = { active: true, scanning: true, devices: [ac, unknown] }
     }
+    else if (path === '/api/bluetooth/scan/heartbeat') return route.fulfill({ status: 204 })
+    else if (path === '/api/bluetooth/scan/stream') return scanStreamResponse(route, [ac, unknown])
     else if (path === '/api/bluetooth/devices' && request.method() === 'GET') data = saved ? [ac] : []
     else if (path === '/api/bluetooth/devices' && request.method() === 'POST') {
       saved = true
@@ -440,7 +459,10 @@ test('discovers a Xiaomi battery, adds it and reports presence without power con
     else if (path === '/api/bluetooth/devices' && method === 'POST') {
       saved = true
       data = { device, present: true }
-    } else if (path === '/api/bluetooth/discover') data = [candidate]
+    } else if (path === '/api/bluetooth/scan/start') data = { active: true, scanning: true, devices: [candidate] }
+    else if (path === '/api/bluetooth/scan/heartbeat') return route.fulfill({ status: 204 })
+    else if (path === '/api/bluetooth/scan/stream') return scanStreamResponse(route, saved ? [] : [candidate])
+    else if (path === '/api/bluetooth/discover') data = [{ ...candidate, rssi: -65 }]
     else if (path.endsWith('/status')) data = { present: true }
     else data = {}
     return route.fulfill({ json: { data } })
@@ -460,6 +482,7 @@ test('discovers a Xiaomi battery, adds it and reports presence without power con
   await expect(added.getByRole('button', { name: '关闭', exact: true })).toHaveCount(0)
   await added.getByRole('button', { name: '读取状态' }).click()
   await expect(added).toContainText('在场广播中')
+  await page.getByRole('button', { name: '停止扫描' }).click()
 
   await page.getByRole('button', { name: '查看蓝牙拓扑' }).click()
   const topology = page.locator('.bluetooth-topology')
