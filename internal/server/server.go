@@ -64,6 +64,7 @@ type Config struct {
 	Temperature   func() *system.Temperature
 	Buses         func() system.Buses
 	Audio         func() system.Audio
+	AudioRouter   system.AudioRouter
 	Metrics       func() system.Metrics
 	ThermalStatus func() thermal.Status
 	Sensors       SensorReader
@@ -135,6 +136,9 @@ func New(cfg Config) (*Server, error) {
 	if cfg.Audio == nil {
 		cfg.Audio = system.DetectAudio
 	}
+	if cfg.AudioRouter == nil {
+		cfg.AudioRouter = system.NewAudioRouter()
+	}
 	if cfg.Metrics == nil {
 		cfg.Metrics = system.ReadMetrics
 	}
@@ -199,6 +203,9 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("PUT /api/settings/mcp", s.requireAuth(s.handleUpdateMCP))
 	s.mux.HandleFunc("GET /api/settings/mcp/token", s.requireAuth(s.handleMCPToken))
 	s.mux.HandleFunc("GET /api/system", s.requireAuth(s.handleSystem))
+	s.mux.HandleFunc("GET /api/audio/routing", s.requireAuth(s.handleAudioRouting))
+	s.mux.HandleFunc("PUT /api/audio/routing", s.requireAuth(s.handleSetAudioRoute))
+	s.mux.HandleFunc("PUT /api/audio/profile", s.requireAuth(s.handleSetAudioProfile))
 	s.mux.HandleFunc("GET /api/dashboard", s.requireAuth(s.handleDashboard))
 	s.mux.HandleFunc("GET /api/dashboard/stream", s.requireAuth(s.handleDashboardStream))
 	s.mux.HandleFunc("GET /api/metrics", s.requireAuth(s.handleMetrics))
@@ -220,6 +227,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/bluetooth/devices", s.requireAuth(s.handleBluetoothAdd))
 	s.mux.HandleFunc("DELETE /api/bluetooth/devices/{id}", s.requireAuth(s.handleBluetoothDelete))
 	s.mux.HandleFunc("GET /api/bluetooth/devices/{id}/status", s.requireAuth(s.handleBluetoothStatus))
+	s.mux.HandleFunc("PUT /api/bluetooth/devices/{id}/connection", s.requireAuth(s.handleBluetoothConnection))
 	s.mux.HandleFunc("PUT /api/bluetooth/devices/{id}/power", s.requireAuth(s.handleBluetoothPower))
 	s.mux.HandleFunc("GET /api/gpios", s.requireAuth(s.handleListGPIO))
 	s.mux.HandleFunc("PUT /api/gpios/{pin}", s.requireAuth(s.handleSetPinConfig))

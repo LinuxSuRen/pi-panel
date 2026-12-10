@@ -54,6 +54,21 @@ func TestLinuxClassicRecords(t *testing.T) {
 	}
 }
 
+func TestClassicObjectPath(t *testing.T) {
+	device := Device{ID: "classic-010203040506", Name: "Headphones", Address: "010203040506", MAC: "010203040506", Type: "headphones"}
+	got, err := classicObjectPath(device)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := dbus.ObjectPath("/org/bluez/hci0/dev_01_02_03_04_05_06"); got != want {
+		t.Fatalf("path = %q, want %q", got, want)
+	}
+	device.ID = "not-a-classic-device"
+	if _, err := classicObjectPath(device); err == nil {
+		t.Fatal("invalid classic device ID was accepted")
+	}
+}
+
 func TestBtmgmtVersionPattern(t *testing.T) {
 	sample := []byte("Index list with 1 item\nhci0:\tPrimary controller\n\taddr F4:4E:FC:2D:F2:AC version 12 manufacturer 992 class 0x400000\n")
 	match := btmgmtVersionPattern.FindSubmatch(bytes.TrimSpace(sample))

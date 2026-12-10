@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/godbus/dbus/v5"
@@ -149,8 +148,9 @@ func (a *bluezAgent) Cancel() *dbus.Error  { return nil }
 func (a *bluezAgent) Release() *dbus.Error { return nil }
 
 func (n *native) PairClassic(ctx context.Context, device Device, request func(PairingPrompt) (string, error)) error {
-	if err := Validate(device); err != nil || !strings.HasPrefix(device.ID, "classic-") {
-		return errors.New("蓝牙设备标识无效")
+	path, err := classicObjectPath(device)
+	if err != nil {
+		return err
 	}
 	select {
 	case n.gate <- struct{}{}:
@@ -167,11 +167,6 @@ func (n *native) PairClassic(ctx context.Context, device Device, request func(Pa
 	if err != nil {
 		return err
 	}
-	var parts []string
-	for i := 0; i < len(device.MAC); i += 2 {
-		parts = append(parts, device.MAC[i:i+2])
-	}
-	path := dbus.ObjectPath("/org/bluez/hci0/dev_" + strings.Join(parts, "_"))
 	props, ok := objects[path]["org.bluez.Device1"]
 	if !ok {
 		return ErrNotFound

@@ -23,6 +23,7 @@ type bluetoothPairing struct {
 	state    string
 	prompt   *bluetooth.PairingPrompt
 	promptID uint64
+	failure  string
 	reply    chan string
 	cancel   context.CancelFunc
 }
@@ -30,7 +31,11 @@ type bluetoothPairing struct {
 func (p *bluetoothPairing) snapshot() map[string]any {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return map[string]any{"id": p.id, "state": p.state, "prompt": p.prompt, "prompt_id": p.promptID, "device": p.device}
+	result := map[string]any{"id": p.id, "state": p.state, "prompt": p.prompt, "prompt_id": p.promptID, "device": p.device}
+	if p.failure != "" {
+		result["error"] = p.failure
+	}
+	return result
 }
 
 func (p *bluetoothPairing) request(ctx context.Context, prompt bluetooth.PairingPrompt) (string, error) {
@@ -127,6 +132,7 @@ func (s *Server) handleBluetoothPairStart(w http.ResponseWriter, r *http.Request
 		pairing.prompt = nil
 		pairing.reply = nil
 		if err != nil {
+			pairing.failure = err.Error()
 			slog.Warn("bluetooth pairing failed", "error", err)
 			pairing.state = "failed"
 		} else {
