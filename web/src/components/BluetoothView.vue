@@ -1,8 +1,8 @@
 <script setup>
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   addBluetoothDevice, deleteBluetoothDevice, getBluetoothDevices, getBluetoothVersion,
-  getBluetoothStatus, discoverBluetoothDevices, setBluetoothPower,
+  getBluetoothStatus, discoverBluetoothDevices, setBluetoothPower, setBluetoothConnection,
   startBluetoothScan, heartbeatBluetoothScan,
   startBluetoothPairing, getBluetoothPairing, replyBluetoothPairing, cancelBluetoothPairing,
   ApiError
@@ -35,6 +35,7 @@ const pairing = ref(null)
 const pairInput = ref('')
 const replying = ref(false)
 const detailDialog = ref(null)
+const pairingDialog = ref(null)
 const selectedDevice = ref(null)
 let disposed = false
 let refreshTimer
@@ -43,10 +44,37 @@ let topologyController
 let scanStream = null
 let heartbeatTimer = null
 
+watch(pairing, value => {
+  nextTick(() => {
+    const dialog = pairingDialog.value
+    if (!dialog) return
+    if (value && !dialog.open) dialog.showModal()
+    else if (!value && dialog.open) dialog.close()
+  })
+})
+
 function hasBluetoothName(item) {
   if (typeof item.name !== 'string') return false
   const name = item.name.trim()
   return name !== '' && name !== '未命名蓝牙设备'
+}
+
+async function connection(item, connected) {
+  if (busy.value) return
+  busy.value = true
+  error.value = ''
+  try {
+    const result = await setBluetoothConnection(item.id, connected)
+    states.value = {
+      ...states.value,
+      [item.id]: { ...(states.value[item.id] || {}), connected: result.connected }
+    }
+    notify(result.connected ? '蓝牙设备已连接' : '蓝牙设备已断开')
+  } catch (err) {
+    showError(err)
+  } finally {
+    busy.value = false
+  }
 }
 
 function numericRSSI(item) {
@@ -440,16 +468,26 @@ async function pair(item) {
       await load()
       notify('蓝牙设备已配对并添加')
     } else {
-      error.value = '蓝牙配对未完成，请确认设备处于配对模式后重试'
+      error.value = pairingFailureMessage(pairing.value.error)
       notify(error.value, 'error')
     }
   } catch (err) {
     showError(err)
-  } finally {
+    if (pairing.value?.state === 'pairing') {
+      cancelBluetoothPairing(pairing.value.id).catch(cancelError => console.error('取消蓝牙配对失败', cancelError))
+    }
     pairing.value = null
+  } finally {
     pairInput.value = ''
     busy.value = false
   }
+}
+
+function pairingFailureMessage(reason) {
+  if (/authentication canceled/i.test(reason || '')) {
+    return '设备取消了配对。请让 FreeClip 2 进入可发现的配对模式，并暂时断开它与其他设备的连接后重试。'
+  }
+  return reason ? `蓝牙配对失败：${reason}` : '蓝牙配对未完成，请确认设备处于配对模式后重试。'
 }
 
 async function replyPairing(value) {
@@ -466,13 +504,16 @@ async function replyPairing(value) {
   }
 }
 
-async function cancelPairing() {
+function closePairing() {
   if (!pairing.value) return
-  try {
-    await cancelBluetoothPairing(pairing.value.id)
-  } catch (err) {
-    showError(err)
-  }
+  const active = pairing.value.state === 'pairing'
+  const id = pairing.value.id
+  pairing.value = null
+  if (active) cancelBluetoothPairing(id).catch(showError)
+}
+
+function onPairingBackdrop(event) {
+  if (event.target === pairingDialog.value) closePairing()
 }
 
 async function status(item) {
@@ -590,6 +631,13 @@ onBeforeUnmount(() => {
           </div>
           <div class="sensor-row__actions">
             <button class="btn btn--ghost btn--sm" type="button" :disabled="busy" @click="status(item)">读取状态</button>
+            <button
+              v-if="item.type === 'headphones' || item.type === 'audio'"
+              class="btn btn--ghost btn--sm"
+              type="button"
+              :disabled="busy"
+              @click="connection(item, !states[item.id]?.connected)"
+            >{{ states[item.id]?.connected ? '断开' : '连接' }}</button>
             <button v-if="!item.type || item.type === 'midea_ac'" class="btn btn--ghost btn--sm" type="button" :disabled="busy" @click="power(item, true)">开启</button>
             <button v-if="!item.type || item.type === 'midea_ac'" class="btn btn--ghost btn--sm" type="button" :disabled="busy" @click="power(item, false)">关闭</button>
             <button class="btn btn--danger-ghost btn--sm" type="button" :disabled="busy" @click="remove(item)">删除</button>
@@ -671,29 +719,57 @@ onBeforeUnmount(() => {
         </article>
       </div>
     </section>
-    <section v-if="pairing" class="panel-card" aria-live="polite">
-      <h2>正在配对 {{ pairing.device.name }}</h2>
-      <p v-if="!pairing.prompt">等待设备响应，请在设备上确认配对请求。</p>
-      <template v-else-if="pairing.prompt.kind === 'confirm'">
-        <p>请核对另一台设备上显示的配对码：<strong>{{ pairing.prompt.passkey }}</strong></p>
-        <button class="btn btn--primary btn--sm" :disabled="replying" @click="replyPairing('accept')">配对码一致</button>
-        <button class="btn btn--ghost btn--sm" :disabled="replying" @click="replyPairing('reject')">不一致，拒绝</button>
-      </template>
-      <template v-else-if="pairing.prompt.kind === 'authorize'">
-        <p>确认允许此设备配对？</p>
-        <button class="btn btn--primary btn--sm" :disabled="replying" @click="replyPairing('accept')">允许</button>
-        <button class="btn btn--ghost btn--sm" :disabled="replying" @click="replyPairing('reject')">拒绝</button>
-      </template>
-      <template v-else-if="pairing.prompt.kind === 'pin' || pairing.prompt.kind === 'passkey'">
-        <label class="field bluetooth-name">输入设备上的配对码
-          <input v-model="pairInput" :maxlength="pairing.prompt.kind === 'pin' ? 16 : 6" />
-        </label>
-        <button class="btn btn--primary btn--sm" :disabled="replying || !pairInput" @click="replyPairing(pairInput)">确认</button>
-        <button class="btn btn--ghost btn--sm" :disabled="replying" @click="replyPairing('reject')">拒绝</button>
-      </template>
-      <p v-else>请在设备上输入配对码：<strong>{{ pairing.prompt.passkey }}</strong></p>
-      <button class="btn btn--danger-ghost btn--sm" @click="cancelPairing">取消配对</button>
-    </section>
+    <dialog
+      ref="pairingDialog"
+      class="modal"
+      aria-live="polite"
+      @cancel.prevent="closePairing"
+      @click="onPairingBackdrop"
+    >
+      <div v-if="pairing" class="modal__panel">
+        <header class="modal__head">
+          <h2>{{ pairing.state === 'complete' ? '配对完成' : (pairing.state === 'failed' ? '配对失败' : `正在配对 ${pairing.device.name}`) }}</h2>
+          <p>{{ pairing.device.name }}</p>
+        </header>
+        <p v-if="pairing.state === 'complete'">设备已配对并添加到蓝牙设备列表。连接音频请在列表中点击「连接」。</p>
+        <p v-else-if="pairing.state === 'failed'" class="settings-hint" role="alert">{{ pairingFailureMessage(pairing.error) }}</p>
+        <p v-else-if="!pairing.prompt">等待设备响应，请确认耳机处于蓝牙配对模式。</p>
+        <template v-else-if="pairing.prompt.kind === 'confirm'">
+          <p>请核对另一台设备上显示的配对码：<strong>{{ pairing.prompt.passkey }}</strong></p>
+          <div class="sensor-row__actions">
+            <button class="btn btn--primary btn--sm" :disabled="replying" @click="replyPairing('accept')">配对码一致</button>
+            <button class="btn btn--ghost btn--sm" :disabled="replying" @click="replyPairing('reject')">不一致，拒绝</button>
+          </div>
+        </template>
+        <template v-else-if="pairing.prompt.kind === 'authorize'">
+          <p>确认允许此设备配对？</p>
+          <div class="sensor-row__actions">
+            <button class="btn btn--primary btn--sm" :disabled="replying" @click="replyPairing('accept')">允许</button>
+            <button class="btn btn--ghost btn--sm" :disabled="replying" @click="replyPairing('reject')">拒绝</button>
+          </div>
+        </template>
+        <template v-else-if="pairing.prompt.kind === 'pin' || pairing.prompt.kind === 'passkey'">
+          <label class="field bluetooth-name">输入设备上的配对码
+            <input v-model="pairInput" :maxlength="pairing.prompt.kind === 'pin' ? 16 : 6" />
+          </label>
+          <div class="sensor-row__actions">
+            <button class="btn btn--primary btn--sm" :disabled="replying || !pairInput" @click="replyPairing(pairInput)">确认</button>
+            <button class="btn btn--ghost btn--sm" :disabled="replying" @click="replyPairing('reject')">拒绝</button>
+          </div>
+        </template>
+        <p v-else>请在设备上输入配对码：<strong>{{ pairing.prompt.passkey }}</strong></p>
+        <footer class="modal__foot">
+          <span class="spacer"></span>
+          <button
+            v-if="pairing.state === 'pairing'"
+            class="btn btn--danger-ghost btn--sm"
+            type="button"
+            @click="closePairing"
+          >取消配对</button>
+          <button v-else class="btn btn--ghost btn--sm" type="button" @click="closePairing">关闭</button>
+        </footer>
+      </div>
+    </dialog>
 
     <dialog ref="detailDialog" class="modal modal--wide" @close="selectedDevice = null" @click="onDetailBackdrop">
       <div class="modal__panel">

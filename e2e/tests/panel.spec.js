@@ -370,6 +370,42 @@ test('system temperature and bus status are displayed when available', async ({ 
     }
     await route.fulfill({ response, json: payload })
   })
+  let audioOutput = 'alsa_output.default'
+  let audioProfile = 'a2dp-sink'
+  await page.route('**/api/audio/routing', route => {
+    if (route.request().method() === 'PUT') {
+      audioOutput = route.request().postDataJSON().device
+      return route.fulfill({ status: 204 })
+    }
+    return route.fulfill({
+      json: {
+        data: {
+          available: true,
+          backend: 'PulseAudio 兼容接口',
+          outputs: [
+            { name: 'alsa_output.default', description: '扬声器' },
+            { name: 'bluez_output.freeclip', description: 'HUAWEI FreeClip 2' }
+          ],
+          inputs: [{ name: 'bluez_input.freeclip', description: 'HUAWEI FreeClip 2 麦克风' }],
+          cards: [{
+            name: 'bluez_card.freeclip',
+            description: 'HUAWEI FreeClip 2',
+            active_profile: audioProfile,
+            profiles: [
+              { name: 'a2dp-sink', description: '高音质播放（A2DP）', available: true },
+              { name: 'headset-head-unit', description: '耳机麦克风（HFP/HSP）', available: true }
+            ]
+          }],
+          default_output: audioOutput,
+          default_input: 'bluez_input.freeclip'
+        }
+      }
+    })
+  })
+  await page.route('**/api/audio/profile', route => {
+    audioProfile = route.request().postDataJSON().profile
+    return route.fulfill({ status: 204 })
+  })
 
   await page.goto('/')
   await loginWith(page, 'E2e-Passw0rd!')
@@ -394,6 +430,15 @@ test('system temperature and bus status are displayed when available', async ({ 
   await expect(audioSection.locator('.bus-item', { hasText: '音频输入' })).toContainText('不可用')
   await expect(audioSection).toContainText('bcm2835 Headphones')
   await expect(audioSection).toContainText('没有内置麦克风')
+
+  const routingSection = page.locator('section[aria-label="音频设备选择"]')
+  await expect(routingSection.getByRole('combobox', { name: '音频输出' })).toBeVisible()
+  await routingSection.getByRole('combobox', { name: '音频输出' }).selectOption('bluez_output.freeclip')
+  await expect(routingSection.getByRole('combobox', { name: '音频输出' })).toHaveValue('bluez_output.freeclip')
+  await expect(routingSection.getByRole('combobox', { name: '音频输入' })).toHaveValue('bluez_input.freeclip')
+  const bluetoothProfile = routingSection.getByRole('combobox', { name: 'HUAWEI FreeClip 2 音频模式' })
+  await bluetoothProfile.selectOption('headset-head-unit')
+  await expect(bluetoothProfile).toHaveValue('headset-head-unit')
 })
 
 test('dashboard updates from the live stream', async ({ page }) => {

@@ -283,6 +283,22 @@ func (f *fakeBluetooth) ClassicStatus(context.Context, bluetooth.Device) (blueto
 	return f.classic, f.err
 }
 
+func (f *fakeBluetooth) ConnectClassic(context.Context, bluetooth.Device) error {
+	if f.err != nil {
+		return f.err
+	}
+	f.classic.Connected = true
+	return nil
+}
+
+func (f *fakeBluetooth) DisconnectClassic(context.Context, bluetooth.Device) error {
+	if f.err != nil {
+		return f.err
+	}
+	f.classic.Connected = false
+	return nil
+}
+
 func (f *fakeBluetooth) Scan(context.Context) ([]bluetooth.Candidate, error) {
 	return f.candidates, f.err
 }
@@ -316,6 +332,12 @@ func TestBluetoothClassicDeviceAPI(t *testing.T) {
 	}
 	if status, _ := env.do(t, http.MethodPut, path+"/power", map[string]bool{"power": true}); status != http.StatusBadRequest {
 		t.Fatalf("classic power = %d", status)
+	}
+	if status, body := env.do(t, http.MethodPut, path+"/connection", map[string]bool{"connected": true}); status != http.StatusOK || !bytes.Contains(body, []byte(`"connected":true`)) {
+		t.Fatalf("connect = %d %s", status, body)
+	}
+	if status, body := env.do(t, http.MethodPut, path+"/connection", map[string]bool{"connected": false}); status != http.StatusOK || !bytes.Contains(body, []byte(`"connected":false`)) {
+		t.Fatalf("disconnect = %d %s", status, body)
 	}
 }
 

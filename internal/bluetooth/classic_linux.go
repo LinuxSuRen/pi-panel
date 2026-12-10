@@ -5,6 +5,7 @@ package bluetooth
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -110,6 +111,17 @@ type classicRecord struct {
 	paired bool
 }
 
+func classicObjectPath(device Device) (dbus.ObjectPath, error) {
+	if err := Validate(device); err != nil || !strings.HasPrefix(device.ID, "classic-") {
+		return "", errors.New("蓝牙设备标识无效")
+	}
+	var parts []string
+	for i := 0; i < len(device.MAC); i += 2 {
+		parts = append(parts, device.MAC[i:i+2])
+	}
+	return dbus.ObjectPath("/org/bluez/hci0/dev_" + strings.Join(parts, "_")), nil
+}
+
 func linuxClassicRecords(objects map[dbus.ObjectPath]map[string]map[string]dbus.Variant, includeUnpaired bool) []classicRecord {
 	var records []classicRecord
 	for path, interfaces := range objects {
@@ -146,6 +158,81 @@ func linuxClassicRecords(objects map[dbus.ObjectPath]map[string]map[string]dbus.
 		records = append(records, classicRecord{device: device, status: status, paired: paired})
 	}
 	return records
+}
+
+func (n *native) ConnectClassic(ctx context.Context, device Device) error {
+	path, err := classicObjectPath(device)
+	if err != nil {
+		return err
+	}
+	select {
+	case n.gate <- struct{}{}:
+		defer func() { <-n.gate }()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	conn, err := dbus.ConnectSystemBus()
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrUnavailable, err)
+	}
+	defer conn.Close()
+	objects, err := linuxObjects(ctx, conn)
+	if err != nil {
+		return err
+	}
+	props, ok := objects[path]["org.bluez.Device1"]
+	if !ok {
+		return ErrNotFound
+	}
+	paired, _ := props["Paired"].Value().(bool)
+	if !paired {
+		return ErrPairRequired
+	}
+	connected, _ := props["Connected"].Value().(bool)
+	if connected {
+		return nil
+	}
+	if err := conn.Object("org.bluez", path).CallWithContext(ctx, "org.bluez.Device1.Connect", 0).Err; err != nil {
+		if strings.Contains(strings.ToLower(err.Error()), "br-connection-profile-unavailable") {
+			return fmt.Errorf("%w: %v", ErrAudioProfileUnavailable, err)
+		}
+		return fmt.Errorf("连接蓝牙设备: %w", err)
+	}
+	return nil
+}
+
+func (n *native) DisconnectClassic(ctx context.Context, device Device) error {
+	path, err := classicObjectPath(device)
+	if err != nil {
+		return err
+	}
+	select {
+	case n.gate <- struct{}{}:
+		defer func() { <-n.gate }()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	conn, err := dbus.ConnectSystemBus()
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrUnavailable, err)
+	}
+	defer conn.Close()
+	objects, err := linuxObjects(ctx, conn)
+	if err != nil {
+		return err
+	}
+	props, ok := objects[path]["org.bluez.Device1"]
+	if !ok {
+		return ErrNotFound
+	}
+	connected, _ := props["Connected"].Value().(bool)
+	if !connected {
+		return nil
+	}
+	if err := conn.Object("org.bluez", path).CallWithContext(ctx, "org.bluez.Device1.Disconnect", 0).Err; err != nil {
+		return fmt.Errorf("断开蓝牙设备: %w", err)
+	}
+	return nil
 }
 
 func readClassicDevices(ctx context.Context) ([]classicRecord, error) {
