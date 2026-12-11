@@ -93,7 +93,16 @@ func New(cfg Config) (*Server, error) {
 		Title:       "pi-panel 设备管理",
 		Description: "控制树莓派电子开关并读取传感器",
 		Version:     cfg.Version,
-	}, &mcp.ServerOptions{Instructions: instructions})
+	}, &mcp.ServerOptions{
+		Instructions: instructions + " MCP Skills 使用指南：" + skillURI,
+		Capabilities: &mcp.ServerCapabilities{
+			Logging:    &mcp.LoggingCapabilities{},
+			Extensions: map[string]any{skillsExtension: map[string]any{}},
+		},
+	})
+	if err := registerSkill(s.server); err != nil {
+		return nil, err
+	}
 	s.registerTools()
 	s.handler = mcp.NewStreamableHTTPHandler(
 		func(*http.Request) *mcp.Server { return s.server },
