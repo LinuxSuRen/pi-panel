@@ -7,7 +7,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 )
 
@@ -88,7 +87,7 @@ func (r MetricsReader) Read() Metrics {
 
 	diskPath := r.DiskPath
 	if diskPath == "" {
-		diskPath = "/"
+		diskPath = defaultDiskPath()
 	}
 	if total, used, err := diskUsage(diskPath); err == nil {
 		value.Disk = Usage{TotalBytes: total, UsedBytes: used, Percent: percent(used, total)}
@@ -178,23 +177,6 @@ func parseMemInfo(raw []byte) Usage {
 	}
 	used := total - available
 	return Usage{TotalBytes: total, UsedBytes: used, Percent: percent(used, total)}
-}
-
-func diskUsage(path string) (uint64, uint64, error) {
-	var stat syscall.Statfs_t
-	if err := syscall.Statfs(path, &stat); err != nil {
-		return 0, 0, err
-	}
-	blockSize := uint64(stat.Bsize)
-	if blockSize == 0 {
-		return 0, 0, os.ErrInvalid
-	}
-	total := uint64(stat.Blocks) * blockSize
-	free := uint64(stat.Bavail) * blockSize
-	if total == 0 || free > total {
-		return 0, 0, os.ErrInvalid
-	}
-	return total, total - free, nil
 }
 
 func percent(used, total uint64) float64 {
