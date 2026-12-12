@@ -13,7 +13,9 @@ builds:
     env: [CGO_ENABLED=0]
     goos: [linux, darwin, windows]
     goarch: [amd64, arm64, arm]
-    goarm: [7]
+    # armv6 keeps the 32-bit ARMv6 boards (Raspberry Pi 1B, Zero) working,
+    # armv7 is the faster build for the ARMv7 boards (Pi 2B and later)
+    goarm: [6, 7]
     ignore:
       - goos: darwin
         goarch: arm
