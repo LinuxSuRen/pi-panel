@@ -313,6 +313,12 @@ sudo cat /var/lib/pi-panel/mcp-token
 }
 ```
 
+面板通过 [MCP Skills 扩展](https://modelcontextprotocol.io/extensions/skills/overview)发布
+`skill://pi-panel/SKILL.md`，提供设备发现、工具选择和安全操作指南。支持该扩展的客户端
+可以发现并按需加载；加载和授权方式取决于客户端。其他客户端可以手动复制
+[pi-panel 技能目录](./internal/mcpserver/skills/pi-panel/)到其技能目录。技能文件与程序一起
+嵌入发行版本，访问 MCP 资源仍需相同的 Bearer Token。
+
 可用的工具：
 
 | 工具 | 说明 |

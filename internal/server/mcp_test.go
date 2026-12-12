@@ -21,6 +21,49 @@ type bearerTransport struct {
 	base  http.RoundTripper
 }
 
+type testSkillsListParams struct {
+	mcp.ParamsBase
+}
+
+type testSkillsListResult struct {
+	mcp.ResultBase
+	Skills []struct {
+		URI string `json:"uri"`
+	} `json:"skills"`
+}
+
+func TestMCPSkillsHTTPAuthentication(t *testing.T) {
+	env := newTestEnv(t)
+	status, _ := env.do(t, http.MethodPost, "/mcp", map[string]any{
+		"jsonrpc": "2.0", "id": 1, "method": "skills/list",
+	})
+	if status != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated skills/list = %d", status)
+	}
+	client := mcp.NewClient(&mcp.Implementation{Name: "skills-test", Version: "1"}, nil)
+	if err := mcp.AddSendingCustomMethod[*testSkillsListParams, *testSkillsListResult](client, "skills/list"); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	session, err := client.Connect(ctx, &mcp.StreamableClientTransport{
+		Endpoint: env.server.URL + "/mcp", HTTPClient: &http.Client{Transport: &bearerTransport{token: testMCPToken}},
+		MaxRetries: -1, DisableStandaloneSSE: true,
+	}, &mcp.ClientSessionOptions{ProtocolVersion: "2026-07-28"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	result, err := mcp.CallCustomMethod[*testSkillsListParams, *testSkillsListResult](ctx, session, "skills/list", &testSkillsListParams{})
+	if err != nil || len(result.Skills) != 1 || result.Skills[0].URI != "skill://pi-panel/SKILL.md" {
+		t.Fatalf("authenticated skills/list = %+v, %v", result, err)
+	}
+	content, err := session.ReadResource(ctx, &mcp.ReadResourceParams{URI: result.Skills[0].URI})
+	if err != nil || len(content.Contents) != 1 || !strings.Contains(content.Contents[0].Text, "set_switch_temporary") {
+		t.Fatalf("authenticated resources/read = %+v, %v", content, err)
+	}
+}
+
 func TestMCPBluetoothSwitchSharesDashboardState(t *testing.T) {
 	device := bluetooth.Device{ID: "112233445566", Name: "Fan", Address: "sample-address", Serial: "12345678FA0001", MAC: "112233445566"}
 	fake := &fakeBluetooth{}
