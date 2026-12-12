@@ -92,6 +92,18 @@ type BLEDiscoverer interface {
 	DiscoverBLE(context.Context) ([]Candidate, error)
 }
 
+// BLEStreamDiscoverer discovers BLE devices and reports each device as soon
+// as it is observed instead of waiting for the whole scan window to finish.
+type BLEStreamDiscoverer interface {
+	DiscoverBLEStream(ctx context.Context, observer func(Candidate)) ([]Candidate, error)
+}
+
+// BeaconPresenceReader reports whether a battery-powered beacon device is
+// currently advertising nearby. Such devices cannot be connected to.
+type BeaconPresenceReader interface {
+	ReadBeaconPresence(ctx context.Context, d Device) (bool, error)
+}
+
 func Validate(d Device) error {
 	if strings.TrimSpace(d.Name) == "" || utf8.RuneCountInString(d.Name) > 32 {
 		return errors.New("设备名称需为 1–32 个字符")
@@ -102,6 +114,11 @@ func Validate(d Device) error {
 		}
 	}
 	switch d.Type {
+	case "xiaomi_battery":
+		if !isUppercaseHex(d.MAC, 12) || d.ID != "xiaomi-"+d.MAC || !isUppercaseHex(d.Serial, 4) || d.Address == "" {
+			return errors.New("小米电池设备标识无效")
+		}
+		return nil
 	case "headphones", "phone", "computer", "network", "audio", "peripheral", "imaging", "wearable", "toy", "health", "unknown":
 		if len(d.MAC) != 12 || d.Address != d.MAC || d.ID != "classic-"+d.MAC || d.Serial != "" {
 			return errors.New("蓝牙设备标识无效")

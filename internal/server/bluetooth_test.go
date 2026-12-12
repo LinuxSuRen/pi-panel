@@ -238,6 +238,17 @@ type fakeBluetooth struct {
 	prompt     *bluetooth.PairingPrompt
 	err        error
 	on         bool
+	present    bool
+
+	scanMu  sync.Mutex
+	scanErr error
+}
+
+func (f *fakeBluetooth) ReadBeaconPresence(_ context.Context, d bluetooth.Device) (bool, error) {
+	if d.Type != "xiaomi_battery" {
+		return false, bluetooth.ErrUnsupported
+	}
+	return f.present, f.err
 }
 
 func (f *fakeBluetooth) DiscoverClassic(context.Context) ([]bluetooth.Candidate, error) {
@@ -483,5 +494,46 @@ func TestBluetoothDeviceAPI(t *testing.T) {
 	}
 	if status, _ := env.do(t, http.MethodGet, path+"/status", nil); status != http.StatusNotFound {
 		t.Fatalf("deleted device = %d", status)
+	}
+}
+
+func TestBluetoothXiaomiBatteryAPI(t *testing.T) {
+	device := bluetooth.Device{
+		ID: "xiaomi-C43A351CA2FC", Name: "小米电池", Address: "test-address",
+		Serial: "001C", MAC: "C43A351CA2FC", Type: "xiaomi_battery",
+	}
+	fake := &fakeBluetooth{candidates: []bluetooth.Candidate{{Device: device, RSSI: -65}}, present: true}
+	env := newTestEnvWithHardware(t, noopOneWire{}, fake)
+	env.login(t, initialPassword)
+	env.do(t, http.MethodPut, "/api/password", map[string]string{"current_password": initialPassword, "new_password": changedPassword})
+
+	if status, body := env.do(t, http.MethodPost, "/api/bluetooth/discover", nil); status != http.StatusOK ||
+		!bytes.Contains(body, []byte(`"type":"xiaomi_battery"`)) ||
+		!bytes.Contains(body, []byte(`"product":"小米电池（电池供电信标）"`)) {
+		t.Fatalf("discover = %d %s", status, body)
+	}
+	if status, body := env.do(t, http.MethodPost, "/api/bluetooth/devices", map[string]string{"id": device.ID, "name": device.Name}); status != http.StatusOK ||
+		!bytes.Contains(body, []byte(`"present":true`)) {
+		t.Fatalf("add xiaomi battery = %d %s", status, body)
+	}
+	path := "/api/bluetooth/devices/" + device.ID
+	if status, body := env.do(t, http.MethodGet, path+"/status", nil); status != http.StatusOK || !bytes.Contains(body, []byte(`"present":true`)) {
+		t.Fatalf("status = %d %s", status, body)
+	}
+	if status, body := env.do(t, http.MethodGet, "/api/bluetooth/devices", nil); status != http.StatusOK || !bytes.Contains(body, []byte(`"present":true`)) {
+		t.Fatalf("device list = %d %s", status, body)
+	}
+	if status, _ := env.do(t, http.MethodPut, path+"/power", map[string]bool{"power": true}); status != http.StatusBadRequest {
+		t.Fatalf("xiaomi battery power = %d, want %d", status, http.StatusBadRequest)
+	}
+	if status, body := env.do(t, http.MethodGet, "/api/dashboard", nil); status != http.StatusOK || bytes.Contains(body, []byte(device.ID)) {
+		t.Fatalf("dashboard must not treat the battery as a switch = %d %s", status, body)
+	}
+	fake.present = false
+	if status, body := env.do(t, http.MethodGet, path+"/status", nil); status != http.StatusOK || !bytes.Contains(body, []byte(`"present":false`)) {
+		t.Fatalf("status after leaving = %d %s", status, body)
+	}
+	if status, _ := env.do(t, http.MethodDelete, path, nil); status != http.StatusNoContent {
+		t.Fatalf("delete = %d", status)
 	}
 }
