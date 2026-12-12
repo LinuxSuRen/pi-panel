@@ -1,7 +1,6 @@
 package system
 
 import (
-	"runtime"
 	"testing"
 )
 
@@ -33,11 +32,8 @@ func TestCPUPercent(t *testing.T) {
 	}
 }
 
-func TestDiskUsageRoot(t *testing.T) {
-	if runtime.GOOS != "linux" {
-		t.Skip("Linux procfs is not available on this host")
-	}
-	total, used, err := diskUsage("/")
+func TestDiskUsageDefaultPath(t *testing.T) {
+	total, used, err := diskUsage(defaultDiskPath())
 	if err != nil {
 		t.Fatal(err)
 	}
