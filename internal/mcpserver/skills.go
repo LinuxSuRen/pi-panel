@@ -77,6 +77,10 @@ func registerSkill(server *mcp.Server) error {
 		}, nil
 	})
 	if err := mcp.AddReceivingCustomMethod(server, "skills/list", func(_ context.Context, _ *mcp.ServerSession, params *listSkillsParams) (*listSkillsResult, error) {
+		// 请求缺省 params 字段时 SDK 会传入 nil，必须兜底。
+		if params == nil {
+			params = &listSkillsParams{}
+		}
 		if params.Cursor != "" {
 			return nil, &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: "invalid cursor"}
 		}
@@ -85,7 +89,7 @@ func registerSkill(server *mcp.Server) error {
 		return fmt.Errorf("register skills/list: %w", err)
 	}
 	if err := mcp.AddReceivingCustomMethod(server, "skills/get", func(_ context.Context, _ *mcp.ServerSession, params *getSkillParams) (*getSkillResult, error) {
-		if params.URI != skillURI {
+		if params == nil || params.URI != skillURI {
 			return nil, &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: "unknown skill URI"}
 		}
 		return &getSkillResult{Cacheable: cache, ResultType: "complete", Skill: entry}, nil
