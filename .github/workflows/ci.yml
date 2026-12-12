@@ -32,6 +32,13 @@ jobs:
         run: go test ./...
       - name: build
         run: go build ./...
+      - name: cross build armv6
+        env:
+          GOOS: linux
+          GOARCH: arm
+          GOARM: "6"
+          CGO_ENABLED: "0"
+        run: go build ./...
       - name: cross build armv7
         env:
           GOOS: linux
