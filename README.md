@@ -96,7 +96,7 @@ Linux 使用 BlueZ 系统服务及默认 `hci0` 适配器，运行用户需要�
 - 其他 40-pin 树莓派型号会根据修订版本自动识别；26-pin 老款板卡按实际引脚表展示，但未逐一实测
 - Linux 内核需要 GPIO 字符设备（`/dev/gpiochip0`）；Raspberry Pi OS 默认具备
 - 运行用户需要在 `gpio` 组中；Raspberry Pi OS 的 `pi` 用户默认已加入。仅 GPIO 控制无需 root；若希望添加 DS18B20 时自动写入 1-Wire 启动配置，服务需要能写 `/boot/firmware/config.txt`（例如以 root 运行）
-- 发布包为 `linux/armv7`，适用于 32 位 Raspberry Pi OS；64 位系统请使用 `arm64` 包
+- 发布包按 CPU 代际区分：`linux/armv6` 适用于 Raspberry Pi 1B、Zero 等 ARMv6 板卡，`linux/armv7` 适用于 Pi 2B 及之后的 32 位系统，64 位系统请使用 `arm64` 包
 
 ### 高温保护的关机权限
 
@@ -156,7 +156,7 @@ sudo systemctl status pi-panel.service --no-pager
 
 ### 方式一：发布二进制（推荐）
 
-从 [Releases](https://github.com/LinuxSuRen/pi-panel/releases) 下载与系统匹配的包。Pi 2B 使用 `linux-armv7`：
+从 [Releases](https://github.com/LinuxSuRen/pi-panel/releases) 下载与系统匹配的包。Pi 2B 使用 `linux-armv7`，Pi 1B / Zero 等 ARMv6 板卡使用 `linux-armv6`（下例把 `linux-armv7` 换成 `linux-armv6` 即可）：
 
 ```bash
 VERSION=0.1.0
