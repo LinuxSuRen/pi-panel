@@ -225,6 +225,13 @@ func (r deviceRow) looksLikeMesh() bool {
 			return false
 		}
 	}
+	// pid 16/21 are Mi Home's Bluetooth Mesh product classes; some Mesh plugs
+	// also report localip/BSSID metadata inherited from the home gateway, so
+	// the class must win over the Wi-Fi heuristics (verified with
+	// yutai.plug.fsov7m, which carries has_ip=true yet is a BLE Mesh node).
+	if r.PID == "16" || r.PID == "21" {
+		return true
+	}
 	// A device with its own network address is a gateway/Wi-Fi product, not a
 	// Bluetooth Mesh node.
 	if r.LocalIP != "" || r.BSSID != "" || r.SSID != "" {
@@ -282,6 +289,9 @@ func (r deviceRow) looksLikeMesh() bool {
 // model prefix is unknown: no Wi-Fi coordinates, no gateway-only DID and no
 // obviously non-BLE category token.
 func (r deviceRow) maybeBleOnly() bool {
+	if r.PID == "16" || r.PID == "21" {
+		return true
+	}
 	if r.LocalIP != "" || r.BSSID != "" || r.SSID != "" {
 		return false
 	}
