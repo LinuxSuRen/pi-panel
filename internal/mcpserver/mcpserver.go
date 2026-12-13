@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/LinuxSuRen/pi-panel/internal/board"
@@ -162,6 +163,7 @@ type Config struct {
 	RequestPower      func(action string) (string, error)
 	BluetoothSwitches func() []BluetoothSwitch
 	XiaomiSwitches    func() []XiaomiSwitch
+	ConfirmSamePerson func() bool
 	XiaomiStatus      func(string) (bool, error)
 	XiaomiSet         func(string, bool) (bool, error)
 	BluetoothStatus   func(context.Context, string) (bool, error)
@@ -170,9 +172,11 @@ type Config struct {
 
 // Server registers the MCP tools and serves the Streamable HTTP transport.
 type Server struct {
-	cfg     Config
-	server  *mcp.Server
-	handler http.Handler
+	cfg       Config
+	server    *mcp.Server
+	handler   http.Handler
+	pendingMu sync.Mutex
+	pending   map[string]pendingXiaomiSwitch
 }
 
 // New validates cfg, registers every tool and returns a ready server.
@@ -269,6 +273,10 @@ func (s *Server) registerTools() {
 		Description: "按 list_switches 返回的 xiaomi_switches 中的 DID 读取小米蓝牙开关/插座上次记录的状态。",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
 	}, s.getXiaomiSwitch)
+	mcp.AddTool(s.server, &mcp.Tool{
+		Name: "confirm_xiaomi_switch", Title: "确认小米蓝牙开关操作",
+		Description: "当语音确认开关开启时，用同一 MCP 客户端在 60 秒内确认上一次 set_xiaomi_switch 请求。",
+	}, s.confirmXiaomiSwitch)
 	mcp.AddTool(s.server, &mcp.Tool{
 		Name: "set_xiaomi_switch", Title: "控制小米蓝牙开关",
 		Description: "按 DID 打开或关闭小米蓝牙开关/插座（经 BlueZ Mesh 网络下发）。",
@@ -525,7 +533,36 @@ func (s *Server) setXiaomiSwitch(_ context.Context, _ *mcp.CallToolRequest, inpu
 	if s.cfg.XiaomiSet == nil {
 		return nil, xiaomiSwitchResult{}, errors.New("小米蓝牙开关不可用")
 	}
+	if s.cfg.ConfirmSamePerson != nil && s.cfg.ConfirmSamePerson() {
+		s.pendingMu.Lock()
+		s.pending[input.ID] = pendingXiaomiSwitch{on: input.On, expires: time.Now().Add(60 * time.Second)}
+		s.pendingMu.Unlock()
+		return nil, xiaomiSwitchResult{ID: input.ID, On: input.On},
+			fmt.Errorf("语音操作需要同一人确认：请在 60 秒内用同一 MCP 客户端调用 confirm_xiaomi_switch（id=%s）", input.ID)
+	}
 	on, err := s.cfg.XiaomiSet(input.ID, input.On)
+	return nil, xiaomiSwitchResult{ID: input.ID, On: on}, err
+}
+
+type pendingXiaomiSwitch struct {
+	on      bool
+	expires time.Time
+}
+
+func (s *Server) confirmXiaomiSwitch(_ context.Context, _ *mcp.CallToolRequest, input xiaomiSwitchRef) (*mcp.CallToolResult, xiaomiSwitchResult, error) {
+	if s.cfg.XiaomiSet == nil {
+		return nil, xiaomiSwitchResult{}, errors.New("小米蓝牙开关不可用")
+	}
+	s.pendingMu.Lock()
+	pending, ok := s.pending[input.ID]
+	if ok {
+		delete(s.pending, input.ID)
+	}
+	s.pendingMu.Unlock()
+	if !ok || time.Now().After(pending.expires) {
+		return nil, xiaomiSwitchResult{}, errors.New("没有待确认的操作或已过期，请重新发起语音指令")
+	}
+	on, err := s.cfg.XiaomiSet(input.ID, pending.on)
 	return nil, xiaomiSwitchResult{ID: input.ID, On: on}, err
 }
 

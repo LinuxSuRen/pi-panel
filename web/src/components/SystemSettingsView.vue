@@ -22,6 +22,8 @@ const saving = ref(false)
 const savingMCP = ref(false)
 const copyingMCP = ref(false)
 const mcp = ref(null)
+const voiceConfirmSamePerson = ref(false)
+const savingVoice = ref(false)
 const manualMCPConfig = ref('')
 const manualMCPInput = ref(null)
 const loadError = ref('')
@@ -80,6 +82,7 @@ async function load() {
     apply(payload.thermal || defaults)
     status.value = payload.status || {}
     mcp.value = payload.mcp
+    voiceConfirmSamePerson.value = Boolean(payload.voice && payload.voice.confirm_same_person)
   } catch (error) {
     if (!handleError(error)) loadError.value = error.message
   } finally {
@@ -88,6 +91,20 @@ async function load() {
 }
 
 onMounted(load)
+
+async function toggleVoiceConfirm() {
+  if (savingVoice.value) return
+  savingVoice.value = true
+  try {
+    const payload = await updateVoiceSettings({ confirm_same_person: !voiceConfirmSamePerson.value })
+    voiceConfirmSamePerson.value = Boolean(payload.voice && payload.voice.confirm_same_person)
+    notify(voiceConfirmSamePerson.value ? '语音操作需同一人确认已开启' : '语音操作需同一人确认已关闭')
+  } catch (err) {
+    notify(errorMessage(err), 'error')
+  } finally {
+    savingVoice.value = false
+  }
+}
 
 async function toggleMCP() {
   if (savingMCP.value || !mcp.value.available) return
@@ -241,6 +258,26 @@ async function save() {
           <span>请手动复制以下配置</span>
           <textarea ref="manualMCPInput" :value="manualMCPConfig" readonly rows="10" @focus="$event.target.select()"></textarea>
         </label>
+      </section>
+      <section class="panel-card">
+        <div class="panel-card__head">
+          <div>
+            <h2>语音操作需同一人确认</h2>
+            <p class="muted">开启后，语音（MCP）发起的设备操作不会立即执行，需同一 MCP 客户端在 60 秒内调用确认工具。默认关闭。</p>
+          </div>
+          <button
+            class="switch"
+            type="button"
+            role="switch"
+            aria-label="语音操作需同一人确认"
+            :aria-checked="voiceConfirmSamePerson ? 'true' : 'false'"
+            :disabled="savingVoice"
+            @click="toggleVoiceConfirm"
+          >
+            <span class="switch__track"><span class="switch__thumb"></span></span>
+            <span class="switch__text">{{ voiceConfirmSamePerson ? '已开启' : '已关闭' }}</span>
+          </button>
+        </div>
       </section>
       <section class="panel-card">
         <div class="panel-card__head">

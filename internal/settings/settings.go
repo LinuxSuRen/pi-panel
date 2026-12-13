@@ -31,6 +31,14 @@ var ErrInvalid = errors.New("系统设置参数无效")
 type Settings struct {
 	Thermal ThermalProtection `json:"thermal"`
 	MCP     MCP               `json:"mcp"`
+	Voice   Voice             `json:"voice"`
+}
+
+// Voice controls how voice-originated (MCP) operations are confirmed.
+type Voice struct {
+	// ConfirmSamePerson requires a second confirmation from the same MCP
+	// client before a voice-triggered operation is executed. Defaults to false.
+	ConfirmSamePerson bool `json:"confirm_same_person"`
 }
 
 // MCP controls whether the MCP endpoint accepts requests.
@@ -64,7 +72,7 @@ type ThermalUpdate struct {
 
 // Default returns settings initialized with safe defaults.
 func Default() Settings {
-	return Settings{Thermal: DefaultThermalProtection(), MCP: MCP{Enabled: true}}
+	return Settings{Thermal: DefaultThermalProtection(), MCP: MCP{Enabled: true}, Voice: Voice{}}
 }
 
 // DefaultThermalProtection returns the built-in protection configuration.
