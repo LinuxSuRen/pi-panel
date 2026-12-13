@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -141,6 +142,171 @@ func callToolError(t *testing.T, session *mcp.ClientSession, name string, args m
 	return text.String()
 }
 
+func TestToolContracts(t *testing.T) {
+	panel := newTestPanel(t)
+	result, err := panel.client.ListTools(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// contractJSON mirrors docs/mcp-tool-contract.md §2 exactly.
+	type contractJSON struct {
+		Version   int `json:"version"`
+		Preflight *struct {
+			Type        string   `json:"type"`
+			ListTool    string   `json:"listTool"`
+			ArgField    string   `json:"argField"`
+			NameField   string   `json:"nameField"`
+			AliasFields []string `json:"aliasFields"`
+			OnAmbiguous string   `json:"onAmbiguous"`
+			OnMiss      string   `json:"onMiss"`
+			FanOut      bool     `json:"fanOut"`
+		} `json:"preflight"`
+		Verify *struct {
+			ReadTool   string            `json:"readTool"`
+			KeyMap     map[string]string `json:"keyMap"`
+			StateField string            `json:"stateField"`
+			Expect     struct {
+				Arg        string `json:"arg"`
+				TrueValue  string `json:"trueValue"`
+				FalseValue string `json:"falseValue"`
+			} `json:"expect"`
+			RetryDelaysMS []int `json:"retryDelaysMS"`
+		} `json:"verify"`
+	}
+
+	switchPreflight := contractJSON{}
+	switchPreflight.Version = 1
+	contracts := map[string]func(got contractJSON){
+		"set_switch": func(got contractJSON) {
+			if got.Preflight == nil {
+				t.Fatal("set_switch contract has no preflight")
+			}
+			p := got.Preflight
+			if p.Type != "entity-list" || p.ListTool != "list_switches" || p.ArgField != "name" ||
+				p.NameField != "alias" || len(p.AliasFields) != 0 ||
+				p.OnAmbiguous != "clarify" || p.OnMiss != "reject" || !p.FanOut {
+				t.Fatalf("set_switch preflight = %+v", p)
+			}
+			v := got.Verify
+			if v == nil || v.ReadTool != "get_switch" || v.KeyMap["name"] != "name" ||
+				v.StateField != "state" || v.Expect.Arg != "on" || v.Expect.TrueValue != "on" ||
+				v.Expect.FalseValue != "off" || strings.Join(toStrings(v.RetryDelaysMS), ",") != "500,1500,3000" {
+				t.Fatalf("set_switch verify = %+v", v)
+			}
+		},
+		"set_switch_temporary": func(got contractJSON) {
+			if got.Verify == nil || got.Verify.KeyMap["name"] != "name" || len(got.Verify.KeyMap) != 1 {
+				t.Fatalf("set_switch_temporary verify keyMap = %+v", got.Verify)
+			}
+			if got.Preflight == nil || got.Preflight.ArgField != "name" {
+				t.Fatalf("set_switch_temporary preflight = %+v", got.Preflight)
+			}
+		},
+		"set_bluetooth_switch": func(got contractJSON) {
+			if got.Preflight == nil {
+				t.Fatal("set_bluetooth_switch contract has no preflight")
+			}
+			p := got.Preflight
+			if p.ListTool != "list_switches" || p.ArgField != "id" || p.NameField != "id" ||
+				strings.Join(p.AliasFields, ",") != "name" || p.OnAmbiguous != "clarify" ||
+				p.OnMiss != "reject" || !p.FanOut {
+				t.Fatalf("set_bluetooth_switch preflight = %+v", p)
+			}
+			v := got.Verify
+			if v == nil || v.ReadTool != "get_bluetooth_switch" || v.KeyMap["id"] != "id" ||
+				v.StateField != "state" || v.Expect.Arg != "on" || v.Expect.TrueValue != "on" ||
+				v.Expect.FalseValue != "off" || strings.Join(toStrings(v.RetryDelaysMS), ",") != "500,1500,3000" {
+				t.Fatalf("set_bluetooth_switch verify = %+v", v)
+			}
+		},
+	}
+
+	found := map[string]bool{}
+	for _, tool := range result.Tools {
+		raw, ok := tool.Meta[contractExtension]
+		if !ok {
+			continue
+		}
+		found[tool.Name] = true
+		if tool.Annotations == nil || tool.Annotations.ReadOnlyHint {
+			t.Errorf("%s should declare readOnlyHint=false", tool.Name)
+		}
+		payload, err := json.Marshal(raw)
+		if err != nil {
+			t.Fatalf("marshal contract of %s: %v", tool.Name, err)
+		}
+		var got contractJSON
+		if err := json.Unmarshal(payload, &got); err != nil {
+			t.Fatalf("unmarshal contract of %s: %v (%s)", tool.Name, err, payload)
+		}
+		if got.Version != 1 {
+			t.Fatalf("%s contract version = %d, want 1", tool.Name, got.Version)
+		}
+		if check, ok := contracts[tool.Name]; ok {
+			check(got)
+			delete(contracts, tool.Name)
+		} else {
+			t.Errorf("tool %q carries an unexpected contract", tool.Name)
+		}
+	}
+	if len(contracts) != 0 {
+		t.Fatalf("missing contracts: %v", contracts)
+	}
+
+	// Read tools must not carry a contract and must stay read-only.
+	readOnly := map[string]bool{
+		"list_switches": true, "get_switch": true, "get_bluetooth_switch": true,
+		"list_sensors": true, "read_sensor": true, "discover_sensors": true,
+		"get_system_status": true, "get_system_time": true,
+	}
+	for _, tool := range result.Tools {
+		if readOnly[tool.Name] {
+			if tool.Annotations == nil || !tool.Annotations.ReadOnlyHint {
+				t.Errorf("%s should declare readOnlyHint=true", tool.Name)
+			}
+			if _, ok := tool.Meta[contractExtension]; ok {
+				t.Errorf("%s must not carry a contract", tool.Name)
+			}
+			delete(readOnly, tool.Name)
+		}
+	}
+	if len(readOnly) != 0 {
+		t.Fatalf("missing read tools: %v", readOnly)
+	}
+}
+
+func toStrings(values []int) []string {
+	out := make([]string, len(values))
+	for i, value := range values {
+		out[i] = strconv.Itoa(value)
+	}
+	return out
+}
+
+func TestGetSwitchReturnsStableState(t *testing.T) {
+	panel := newTestPanel(t)
+	if err := panel.store.SetAlias(17, "摄像头开关"); err != nil {
+		t.Fatal(err)
+	}
+	if err := panel.store.SetInverted(4, true); err != nil {
+		t.Fatal(err)
+	}
+	info := callTool[switchInfo](t, panel.client, "get_switch", map[string]any{"name": "摄像头开关"})
+	if info.State != "off" || info.On {
+		t.Fatalf("get_switch state = %+v, want off", info)
+	}
+	callTool[switchInfo](t, panel.client, "set_switch", map[string]any{"name": "摄像头开关", "on": true})
+	info = callTool[switchInfo](t, panel.client, "get_switch", map[string]any{"pin": 17})
+	if info.State != "on" || !info.On {
+		t.Fatalf("get_switch state = %+v, want on", info)
+	}
+	// 低电平开启的开关反相后 on=true，state 仍须与 on 一致。
+	inverted := callTool[switchInfo](t, panel.client, "set_switch", map[string]any{"pin": 4, "on": true})
+	if inverted.State != "on" || !inverted.On || inverted.Level != 0 {
+		t.Fatalf("inverted state = %+v", inverted)
+	}
+}
+
 func TestToolsAreRegistered(t *testing.T) {
 	panel := newTestPanel(t)
 	result, err := panel.client.ListTools(context.Background(), nil)
@@ -224,11 +390,11 @@ func TestBluetoothSwitchTools(t *testing.T) {
 		t.Fatalf("bluetooth list = %+v, want only the named device", list)
 	}
 	got := callTool[bluetoothSwitchResult](t, panel.client, "get_bluetooth_switch", map[string]any{"id": "fan-id"})
-	if got.On {
+	if got.On || got.State != "off" {
 		t.Fatal("fan unexpectedly on")
 	}
 	got = callTool[bluetoothSwitchResult](t, panel.client, "set_bluetooth_switch", map[string]any{"id": "fan-id", "on": true})
-	if !got.On || !on {
+	if !got.On || got.State != "on" || !on {
 		t.Fatal("fan was not turned on")
 	}
 	if msg := callToolError(t, panel.client, "set_bluetooth_switch", map[string]any{"id": "missing", "on": true}); !strings.Contains(msg, "unknown device") {
@@ -249,7 +415,7 @@ func TestSetSwitchByNameAndInvertedSemantics(t *testing.T) {
 		"name": "摄像头开关",
 		"on":   true,
 	})
-	if info.Pin != 17 || !info.On || info.Level != 1 {
+	if info.Pin != 17 || !info.On || info.Level != 1 || info.State != "on" {
 		t.Fatalf("set by alias = %+v", info)
 	}
 	if level, _, _ := panel.mock.Get(17); level != gpio.High {
@@ -373,5 +539,30 @@ func TestSystemTimeTool(t *testing.T) {
 	name, _ := time.Now().Zone()
 	if got.TimeZone != name || got.UTCOffsetSeconds != offset {
 		t.Fatalf("system time zone = %+v, want %s and %d", got, name, offset)
+	}
+}
+
+// TestListSwitchesEntriesCarryContractNameField 保证契约声明与实际列表数据一致：
+// 每个开关条目必须包含契约 nameField 指定的字段，否则客户端实体收集会全部落空。
+func TestListSwitchesEntriesCarryContractNameField(t *testing.T) {
+	panel := newTestPanel(t)
+	if err := panel.store.SetAlias(2, "卧室摄像头"); err != nil {
+		t.Fatal(err)
+	}
+	if err := panel.store.SetAlias(4, "客厅摄像头"); err != nil {
+		t.Fatal(err)
+	}
+	type listResult struct {
+		Switches []map[string]any `json:"switches"`
+	}
+	payload := callTool[listResult](t, panel.client, "list_switches", map[string]any{})
+	if len(payload.Switches) == 0 {
+		t.Fatal("list result has no switches")
+	}
+	for _, item := range payload.Switches {
+		alias, _ := item["alias"].(string)
+		if strings.TrimSpace(alias) == "" {
+			t.Fatalf("switch entry missing alias (contract nameField): %v", item)
+		}
 	}
 }
