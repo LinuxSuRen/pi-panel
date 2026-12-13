@@ -28,6 +28,14 @@ const ERROR_MESSAGES = {
   bluetooth_pair_required: '请先在面板中完成蓝牙配对',
   bluetooth_pair_busy: '已有蓝牙配对正在进行',
   bluetooth_failed: '蓝牙操作失败，请确认设备可用并重试',
+  xiaomi_not_logged_in: '请先扫描二维码登录小米账号',
+  xiaomi_cloud_error: '小米云服务暂时不可用，请稍后重试',
+  xiaomi_login_not_found: '登录会话已失效，请重新生成二维码',
+  xiaomi_not_found: '小米蓝牙设备不存在或已被删除',
+  xiaomi_unicast_missing: '该设备缺少 Mesh 地址，暂时无法控制',
+  xiaomi_failed: '小米蓝牙操作失败，请稍后重试',
+  mesh_unavailable: '蓝牙 Mesh 服务不可用，请检查服务端 bluetooth-mesh 服务',
+  mesh_control_failed: '设备控制失败，请确认设备在蓝牙 Mesh 网络内',
   not_found: '请求的资源不存在',
   forbidden_origin: '请求来源校验失败，请刷新页面后重试',
   internal: '服务内部错误，请稍后重试',
@@ -133,6 +141,28 @@ export function setBluetoothPower(id, power) {
   return request(`/api/bluetooth/devices/${encodeURIComponent(id)}/power`, {
     method: 'PUT', body: { power }, timeout: 90000
   })
+}
+
+export function startXiaomiLogin() {
+  return request('/api/xiaomi/login', { method: 'POST', body: {}, timeout: 60000 })
+}
+
+export function pollXiaomiLogin(id) {
+  return request(`/api/xiaomi/login/${encodeURIComponent(id)}`, { timeout: 60000 })
+}
+
+export function listXiaomiDevices() {
+  return request('/api/xiaomi/devices')
+}
+
+export function setXiaomiPower(id, power) {
+  return request(`/api/xiaomi/devices/${encodeURIComponent(id)}/power`, {
+    method: 'PUT', body: { power }, timeout: 60000
+  })
+}
+
+export function getXiaomiStatus() {
+  return request('/api/xiaomi/status')
 }
 
 export function login(username, password) {

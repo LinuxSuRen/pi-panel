@@ -2,13 +2,12 @@ package xiaomi
 
 import (
 	"encoding/json"
-	"math"
 	"strings"
 	"testing"
 )
 
 func TestParseIVIndex(t *testing.T) {
-	maxIV := clampIV(int64(math.MaxUint32))
+	maxIV := clampIV(int64(^uint32(0)))
 	tests := []struct {
 		name string
 		raw  any

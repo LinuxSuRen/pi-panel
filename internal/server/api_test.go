@@ -29,6 +29,7 @@ const (
 type testEnv struct {
 	store  *store.Store
 	mock   *gpio.Mock
+	srv    *Server
 	server *httptest.Server
 	client *http.Client
 	pwFile string
@@ -116,6 +117,7 @@ func newTestEnvWithHardware(t *testing.T, oneWire OneWireManager, controller blu
 	return &testEnv{
 		store:  st,
 		mock:   mock,
+		srv:    srv,
 		server: ts,
 		client: &http.Client{Jar: jar},
 		pwFile: pwFile,

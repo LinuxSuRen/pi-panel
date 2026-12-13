@@ -26,10 +26,11 @@ import TaskView from './components/TaskView.vue'
 import SystemSettingsView from './components/SystemSettingsView.vue'
 import ToastStack from './components/ToastStack.vue'
 import BluetoothView from './components/BluetoothView.vue'
+import XiaomiView from './components/XiaomiView.vue'
 
 const PIN_TAB_KEY = 'pi-panel.pin-tab'
 const VIEW_KEY = 'pi-panel.view'
-const VIEW_KEYS = ['dashboard', 'gpio', 'sensors', 'bluetooth', 'board', 'tasks', 'settings']
+const VIEW_KEYS = ['dashboard', 'gpio', 'sensors', 'bluetooth', 'xiaomi', 'board', 'tasks', 'settings']
 const SSO_ATTEMPT_KEY = 'pi-panel.sso-attempt'
 const SSO_RETRY_WINDOW = 30 * 1000
 
@@ -68,6 +69,7 @@ const navItems = [
   { key: 'gpio', label: 'GPIO 管理' },
   { key: 'sensors', label: '传感器' },
   { key: 'bluetooth', label: '蓝牙设备' },
+  { key: 'xiaomi', label: '小米蓝牙' },
   { key: 'board', label: 'GPIO 布局' },
   { key: 'tasks', label: '定时任务' },
   { key: 'settings', label: '系统设置' }
@@ -532,6 +534,11 @@ function handlePinSaved(updated) {
 
       <BluetoothView
         v-else-if="view === 'bluetooth'"
+        @auth-error="handleAuthError"
+      />
+
+      <XiaomiView
+        v-else-if="view === 'xiaomi'"
         @auth-error="handleAuthError"
       />
 

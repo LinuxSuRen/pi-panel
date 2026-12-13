@@ -53,6 +53,10 @@ var (
 	ErrSensorConflict    = errors.New("传感器名称已被使用")
 	ErrBluetoothMissing  = errors.New("蓝牙设备不存在")
 	ErrBluetoothConflict = errors.New("蓝牙设备已添加")
+	// ErrXiaomiMissing means the Xiaomi Mesh device or login state does not exist.
+	ErrXiaomiMissing = errors.New("小米蓝牙设备不存在或未登录")
+	// ErrXiaomiInvalid means the extracted Mesh keys are not usable.
+	ErrXiaomiInvalid = errors.New("小米 Mesh 密钥格式不正确")
 )
 
 // Admin is the single administrator account of the panel.
@@ -80,6 +84,36 @@ type Data struct {
 	Settings         settings.Settings  `json:"settings,omitempty"`
 	Sensors          []sensor.Config    `json:"sensors,omitempty"`
 	BluetoothDevices []bluetooth.Device `json:"bluetooth_devices,omitempty"`
+	Xiaomi           *XiaomiState       `json:"xiaomi,omitempty"`
+}
+
+// XiaomiState is the persisted Mi Home Bluetooth Mesh login state.
+type XiaomiState struct {
+	Keys    *XiaomiKeys    `json:"keys,omitempty"`
+	Devices []XiaomiDevice `json:"devices,omitempty"`
+}
+
+// XiaomiKeys is the Mesh key material extracted from a Mi Home account.
+// The panel file is written with mode 0600, so the keys can live next to the
+// rest of the configuration without a separate secret store.
+type XiaomiKeys struct {
+	NetKey  string `json:"net_key"`
+	AppKey  string `json:"app_key"`
+	IVIndex int    `json:"iv_index"`
+	// Imported is true once the local BlueZ Mesh node accepted the keys.
+	Imported bool `json:"imported"`
+}
+
+// XiaomiDevice is one Mi Home device controlled over Bluetooth Mesh.
+type XiaomiDevice struct {
+	DID        string `json:"did"`
+	Name       string `json:"name"`
+	Model      string `json:"model"`
+	MAC        string `json:"mac,omitempty"`
+	Room       string `json:"room,omitempty"`
+	Unicast    uint16 `json:"unicast"`
+	HasUnicast bool   `json:"has_unicast"`
+	On         *bool  `json:"on,omitempty"`
 }
 
 // Store guards the panel document and writes it atomically.
@@ -481,6 +515,153 @@ func (s *Store) DeleteBluetoothDevice(id string) error {
 	})
 }
 
+// Xiaomi returns a copy of the persisted Mi Home Bluetooth Mesh state.
+func (s *Store) Xiaomi() XiaomiState {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.data.Xiaomi == nil {
+		return XiaomiState{}
+	}
+	out := XiaomiState{Devices: append([]XiaomiDevice(nil), s.data.Xiaomi.Devices...)}
+	for i := range out.Devices {
+		if s.data.Xiaomi.Devices[i].On != nil {
+			on := *s.data.Xiaomi.Devices[i].On
+			out.Devices[i].On = &on
+		}
+	}
+	if s.data.Xiaomi.Keys != nil {
+		keys := *s.data.Xiaomi.Keys
+		out.Keys = &keys
+	}
+	return out
+}
+
+// SaveXiaomiLogin replaces the stored keys and device list after a successful
+// QR login. On/off states of devices that still exist are preserved.
+func (s *Store) SaveXiaomiLogin(keys XiaomiKeys, devices []XiaomiDevice) ([]XiaomiDevice, error) {
+	normalized, err := normalizeXiaomiKeys(keys)
+	if err != nil {
+		return nil, err
+	}
+	stored := make([]XiaomiDevice, 0, len(devices))
+	for _, device := range devices {
+		device.DID = strings.TrimSpace(device.DID)
+		if device.DID == "" {
+			continue
+		}
+		device.Name = strings.TrimSpace(device.Name)
+		device.Model = strings.TrimSpace(device.Model)
+		device.MAC = strings.TrimSpace(device.MAC)
+		device.Room = strings.TrimSpace(device.Room)
+		stored = append(stored, device)
+	}
+	err = s.update(func(d *Data) error {
+		previous := make(map[string]bool, len(stored))
+		if d.Xiaomi != nil && d.Xiaomi.Keys != nil &&
+			d.Xiaomi.Keys.NetKey == normalized.NetKey && d.Xiaomi.Keys.AppKey == normalized.AppKey {
+			// A repeated confirmation for the same account keeps the local Mesh
+			// import flag instead of pretending the keys were never imported.
+			normalized.Imported = d.Xiaomi.Keys.Imported
+		}
+		if d.Xiaomi != nil {
+			for _, device := range d.Xiaomi.Devices {
+				if device.On != nil {
+					previous[device.DID] = *device.On
+				}
+			}
+		}
+		for i := range stored {
+			if stored[i].On != nil {
+				continue
+			}
+			if on, ok := previous[stored[i].DID]; ok {
+				value := on
+				stored[i].On = &value
+			}
+		}
+		d.Xiaomi = &XiaomiState{Keys: &normalized, Devices: stored}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	out := append([]XiaomiDevice(nil), stored...)
+	for i := range out {
+		if stored[i].On != nil {
+			on := *stored[i].On
+			out[i].On = &on
+		}
+	}
+	return out, nil
+}
+
+// SetXiaomiKeysImported records whether the local BlueZ node accepted the keys.
+func (s *Store) SetXiaomiKeysImported(imported bool) error {
+	return s.update(func(d *Data) error {
+		if d.Xiaomi == nil || d.Xiaomi.Keys == nil {
+			return ErrXiaomiMissing
+		}
+		d.Xiaomi.Keys.Imported = imported
+		return nil
+	})
+}
+
+// SetXiaomiDevicePower records the last known on/off state of a device.
+func (s *Store) SetXiaomiDevicePower(did string, on bool) (XiaomiDevice, error) {
+	var updated XiaomiDevice
+	err := s.update(func(d *Data) error {
+		if d.Xiaomi == nil {
+			return ErrXiaomiMissing
+		}
+		for i := range d.Xiaomi.Devices {
+			if d.Xiaomi.Devices[i].DID != did {
+				continue
+			}
+			value := on
+			d.Xiaomi.Devices[i].On = &value
+			updated = d.Xiaomi.Devices[i]
+			return nil
+		}
+		return ErrXiaomiMissing
+	})
+	if err != nil {
+		return XiaomiDevice{}, err
+	}
+	if updated.On != nil {
+		on := *updated.On
+		updated.On = &on
+	}
+	return updated, nil
+}
+
+// normalizeXiaomiKeys validates the hex key material and canonicalises case.
+func normalizeXiaomiKeys(keys XiaomiKeys) (XiaomiKeys, error) {
+	keys.NetKey = strings.ToLower(strings.TrimSpace(keys.NetKey))
+	keys.AppKey = strings.ToLower(strings.TrimSpace(keys.AppKey))
+	if _, err := decodeXiaomiKey(keys.NetKey); err != nil {
+		return XiaomiKeys{}, fmt.Errorf("%w：网络密钥无效", ErrXiaomiInvalid)
+	}
+	if _, err := decodeXiaomiKey(keys.AppKey); err != nil {
+		return XiaomiKeys{}, fmt.Errorf("%w：应用密钥无效", ErrXiaomiInvalid)
+	}
+	if keys.IVIndex < 0 {
+		return XiaomiKeys{}, fmt.Errorf("%w：IV 索引无效", ErrXiaomiInvalid)
+	}
+	return keys, nil
+}
+
+// decodeXiaomiKey turns a 32-character hex string into 16 key bytes.
+func decodeXiaomiKey(value string) ([]byte, error) {
+	raw, err := hex.DecodeString(value)
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) != 16 {
+		return nil, fmt.Errorf("密钥长度必须为 16 字节")
+	}
+	return raw, nil
+}
+
 // AddSensor validates and stores a new sensor. An empty ID is generated.
 func (s *Store) AddSensor(value sensor.Config) (sensor.Config, error) {
 	stored, err := sensor.Normalize(value)
@@ -599,6 +780,20 @@ func (d Data) clone() Data {
 	out.Tasks = append([]task.Task(nil), d.Tasks...)
 	out.Sensors = append([]sensor.Config(nil), d.Sensors...)
 	out.BluetoothDevices = append([]bluetooth.Device(nil), d.BluetoothDevices...)
+	if d.Xiaomi != nil {
+		state := &XiaomiState{Devices: append([]XiaomiDevice(nil), d.Xiaomi.Devices...)}
+		if d.Xiaomi.Keys != nil {
+			keys := *d.Xiaomi.Keys
+			state.Keys = &keys
+		}
+		for i := range state.Devices {
+			if d.Xiaomi.Devices[i].On != nil {
+				on := *d.Xiaomi.Devices[i].On
+				state.Devices[i].On = &on
+			}
+		}
+		out.Xiaomi = state
+	}
 	return out
 }
 

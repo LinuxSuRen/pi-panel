@@ -35,6 +35,7 @@ import (
 	"github.com/LinuxSuRen/pi-panel/internal/task"
 	"github.com/LinuxSuRen/pi-panel/internal/thermal"
 	"github.com/LinuxSuRen/pi-panel/internal/w1"
+	"github.com/LinuxSuRen/pi-panel/internal/xiaomi"
 )
 
 const (
@@ -70,6 +71,16 @@ type Config struct {
 	OneWire       OneWireManager
 	PowerAction   func(context.Context, string, string) error
 	Bluetooth     bluetooth.Controller
+	// XiaomiAuth starts Mi Home QR logins. Nil uses the real Mi Cloud client.
+	XiaomiAuth XiaomiAuth
+	// XiaomiMesh lazily opens the BlueZ Mesh client. Nil uses the real client
+	// unless the GPIO backend is mock.
+	XiaomiMesh func() (MeshController, error)
+	// MeshStatePath is the optional BlueZ node state file used to reuse a node
+	// after a restart.
+	MeshStatePath string
+	// MeshUnicast is the panel node address inside the Bluetooth Mesh network.
+	MeshUnicast uint16
 	// MCPToken enables the MCP endpoint at /mcp when non-empty. Requests must
 	// send it as an "Authorization: Bearer <token>" header.
 	MCPToken  string
@@ -108,6 +119,11 @@ type Server struct {
 	bluetoothStates     map[string]mcpserver.BluetoothSwitch
 	bluetoothReadings   map[string]bluetoothReading
 	bluetoothRevision   uint64
+	xiaomiMu            sync.Mutex
+	xiaomiLogins        map[string]*xiaomiLoginSession
+	xiaomiMeshMu        sync.Mutex
+	xiaomiMesh          MeshController
+	xiaomiMeshReady     bool
 }
 
 // New validates cfg and registers every route.
@@ -144,6 +160,17 @@ func New(cfg Config) (*Server, error) {
 	}
 	if cfg.Bluetooth == nil {
 		cfg.Bluetooth = bluetooth.NewController()
+	}
+	if cfg.XiaomiAuth == nil {
+		cfg.XiaomiAuth = xiaomiCloudAuth{client: xiaomi.NewCloudClient()}
+	}
+	if cfg.MeshUnicast == 0 {
+		cfg.MeshUnicast = meshUnicastFromEnv()
+	} else if cfg.MeshUnicast > 0x7fff {
+		return nil, fmt.Errorf("蓝牙 Mesh 主地址 0x%04X 超出 0x0001-0x7FFF", cfg.MeshUnicast)
+	}
+	if cfg.XiaomiMesh == nil {
+		cfg.XiaomiMesh = defaultMeshOpener(cfg)
 	}
 	s := &Server{
 		cfg:     cfg,
@@ -216,6 +243,11 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("DELETE /api/bluetooth/devices/{id}", s.requireAuth(s.handleBluetoothDelete))
 	s.mux.HandleFunc("GET /api/bluetooth/devices/{id}/status", s.requireAuth(s.handleBluetoothStatus))
 	s.mux.HandleFunc("PUT /api/bluetooth/devices/{id}/power", s.requireAuth(s.handleBluetoothPower))
+	s.mux.HandleFunc("POST /api/xiaomi/login", s.requireAuth(s.handleXiaomiLoginStart))
+	s.mux.HandleFunc("GET /api/xiaomi/login/{id}", s.requireAuth(s.handleXiaomiLoginPoll))
+	s.mux.HandleFunc("GET /api/xiaomi/devices", s.requireAuth(s.handleXiaomiDevices))
+	s.mux.HandleFunc("PUT /api/xiaomi/devices/{id}/power", s.requireAuth(s.handleXiaomiPower))
+	s.mux.HandleFunc("GET /api/xiaomi/status", s.requireAuth(s.handleXiaomiStatus))
 	s.mux.HandleFunc("GET /api/gpios", s.requireAuth(s.handleListGPIO))
 	s.mux.HandleFunc("PUT /api/gpios/{pin}", s.requireAuth(s.handleSetPinConfig))
 	s.mux.HandleFunc("PUT /api/gpios/{pin}/level", s.requireAuth(s.handleSetLevel))
