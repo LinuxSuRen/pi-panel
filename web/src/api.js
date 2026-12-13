@@ -15,7 +15,6 @@ const ERROR_MESSAGES = {
   task_invalid: '定时任务参数不正确，请检查时间和重复方式',
   duration_invalid: '临时开启时长需要在 1 到 1440 分钟之间',
   settings_invalid: '系统设置参数不正确，请检查输入范围',
-  voice_confirm_failed: '语音确认失败，请重新发起指令',
   mcp_unavailable: 'MCP 已通过启动参数禁用，请修改启动参数并重启服务',
   sensor_invalid: '传感器配置不正确，请检查名称、型号和 GPIO 引脚',
   sensor_missing: '传感器不存在或已被删除',
@@ -207,14 +206,6 @@ export async function updateThermalProtection(config) {
     body: config
   })
   return payload ? payload.thermal : null
-}
-
-export async function updateVoiceSettings(payload) {
-  const body = await request('/api/settings/voice', {
-    method: 'PUT',
-    body: JSON.stringify(payload),
-  })
-  return body
 }
 
 export async function updateMCP(enabled) {

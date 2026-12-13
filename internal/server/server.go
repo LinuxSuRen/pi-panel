@@ -202,7 +202,6 @@ func New(cfg Config) (*Server, error) {
 			XiaomiSwitches:    s.xiaomiSwitches,
 			XiaomiStatus:      s.readXiaomiSwitch,
 			XiaomiSet:         s.controlXiaomiSwitch,
-			ConfirmSamePerson: func() bool { return s.cfg.Store.Settings().Voice.ConfirmSamePerson },
 		})
 		if err != nil {
 			return nil, fmt.Errorf("create mcp server: %w", err)
@@ -226,7 +225,6 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/settings", s.requireAuth(s.handleGetSettings))
 	s.mux.HandleFunc("PUT /api/settings/thermal", s.requireAuth(s.handleUpdateThermal))
 	s.mux.HandleFunc("PUT /api/settings/mcp", s.requireAuth(s.handleUpdateMCP))
-	s.mux.HandleFunc("PUT /api/settings/voice", s.requireAuth(s.handleUpdateVoice))
 	s.mux.HandleFunc("GET /api/settings/mcp/token", s.requireAuth(s.handleMCPToken))
 	s.mux.HandleFunc("GET /api/system", s.requireAuth(s.handleSystem))
 	s.mux.HandleFunc("GET /api/dashboard", s.requireAuth(s.handleDashboard))
@@ -526,27 +524,6 @@ func (s *Server) handleUpdateThermal(w http.ResponseWriter, r *http.Request) {
 	}
 	result := s.settingsData()
 	result["thermal"] = thermalSettings
-	writeData(w, http.StatusOK, result)
-}
-
-func (s *Server) handleUpdateVoice(w http.ResponseWriter, r *http.Request) {
-	var update struct {
-		ConfirmSamePerson *bool `json:"confirm_same_person"`
-	}
-	if !decodeJSON(w, r, &update) {
-		return
-	}
-	if update.ConfirmSamePerson == nil {
-		writeError(w, http.StatusBadRequest, "invalid_request")
-		return
-	}
-	if err := s.cfg.Store.SetVoiceConfirmSamePerson(*update.ConfirmSamePerson); err != nil {
-		slog.Error("save voice settings", "error", err)
-		writeError(w, http.StatusInternalServerError, "internal")
-		return
-	}
-	result := s.settingsData()
-	result["voice"] = s.cfg.Store.Settings().Voice
 	writeData(w, http.StatusOK, result)
 }
 
