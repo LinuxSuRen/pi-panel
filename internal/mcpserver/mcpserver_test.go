@@ -319,6 +319,7 @@ func TestToolsAreRegistered(t *testing.T) {
 	}
 	for _, want := range []string{
 		"list_switches", "get_switch", "set_switch", "set_switch_temporary", "get_bluetooth_switch", "set_bluetooth_switch",
+		"get_xiaomi_switch", "set_xiaomi_switch",
 		"list_sensors", "read_sensor", "discover_sensors", "get_system_status", "get_system_time", "reboot_system", "shutdown_system",
 	} {
 		if !names[want] {
@@ -336,6 +337,7 @@ func TestToolReadOnlyAnnotations(t *testing.T) {
 	readOnly := map[string]bool{
 		"list_switches": true, "get_switch": true, "list_sensors": true,
 		"get_bluetooth_switch": true, "set_bluetooth_switch": false,
+		"get_xiaomi_switch": true, "set_xiaomi_switch": false,
 		"read_sensor": true, "discover_sensors": true, "get_system_status": true, "get_system_time": true,
 		"set_switch": false, "set_switch_temporary": false, "reboot_system": false, "shutdown_system": false,
 	}

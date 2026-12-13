@@ -161,8 +161,14 @@ type Config struct {
 	StartedAt         time.Time
 	RequestPower      func(action string) (string, error)
 	BluetoothSwitches func() []BluetoothSwitch
-	BluetoothStatus   func(context.Context, string) (bool, error)
-	BluetoothSet      func(context.Context, string, bool) (bool, error)
+	XiaomiSwitches    func() []XiaomiSwitch
+	// RequestSwitchConfirm queues a switch operation when confirmation is
+	// required and reports whether the operation was queued instead of run.
+	RequestSwitchConfirm func(kind, target string, on bool) (bool, error)
+	XiaomiStatus         func(string) (bool, error)
+	XiaomiSet            func(string, bool) (bool, error)
+	BluetoothStatus      func(context.Context, string) (bool, error)
+	BluetoothSet         func(context.Context, string, bool) (bool, error)
 }
 
 // Server registers the MCP tools and serves the Streamable HTTP transport.
@@ -262,6 +268,15 @@ func (s *Server) registerTools() {
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
 	}, s.getBluetoothSwitch)
 	mcp.AddTool(s.server, &mcp.Tool{
+		Name: "get_xiaomi_switch", Title: "读取小米蓝牙开关",
+		Description: "按 list_switches 返回的 xiaomi_switches 中的 DID 读取小米蓝牙开关/插座上次记录的状态。",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
+	}, s.getXiaomiSwitch)
+	mcp.AddTool(s.server, &mcp.Tool{
+		Name: "set_xiaomi_switch", Title: "控制小米蓝牙开关",
+		Description: "按 DID 打开或关闭小米蓝牙开关/插座（经 BlueZ Mesh 网络下发）。",
+	}, s.setXiaomiSwitch)
+	mcp.AddTool(s.server, &mcp.Tool{
 		Name: "set_bluetooth_switch", Title: "控制蓝牙开关",
 		Description: "按设备 ID 打开或关闭蓝牙开关；空调可能影响无法读取的高级设置。",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false},
@@ -329,11 +344,40 @@ type switchInfo struct {
 	Inverted       bool   `json:"inverted" jsonschema:"为 true 时低电平表示设备开启"`
 	Managed        bool   `json:"managed" jsonschema:"面板是否已接管该引脚并驱动输出"`
 	TemporaryUntil string `json:"temporary_until,omitempty" jsonschema:"临时开启的自动关闭时间（RFC3339）"`
+	Pending        bool   `json:"pending,omitempty" jsonschema:"操作已提交待人工确认，尚未执行"`
+	Note           string `json:"note,omitempty" jsonschema:"给调用方的说明"`
 }
 
 type switchList struct {
 	Switches          []switchInfo      `json:"switches"`
 	BluetoothSwitches []BluetoothSwitch `json:"bluetooth_switches"`
+	XiaomiSwitches    []XiaomiSwitch    `json:"xiaomi_switches"`
+}
+
+// XiaomiSwitch is a Mi Home BLE Mesh switch/plug controlled through pi-panel.
+type XiaomiSwitch struct {
+	ID           string `json:"id"`
+	Name         string `json:"name"`
+	Model        string `json:"model"`
+	MAC          string `json:"mac,omitempty"`
+	On           *bool  `json:"on" jsonschema:"上次记录的开关状态，null 表示未知"`
+	Controllable bool   `json:"controllable"`
+}
+
+type xiaomiSwitchRef struct {
+	ID string `json:"id" jsonschema:"小米设备 DID"`
+}
+
+type xiaomiSwitchInput struct {
+	ID string `json:"id" jsonschema:"小米设备 DID"`
+	On bool   `json:"on" jsonschema:"true 打开，false 关闭"`
+}
+
+type xiaomiSwitchResult struct {
+	ID      string `json:"id"`
+	On      bool   `json:"on"`
+	Pending bool   `json:"pending,omitempty"`
+	Note    string `json:"note,omitempty"`
 }
 
 type BluetoothSwitch struct {
@@ -355,9 +399,11 @@ type bluetoothSwitchInput struct {
 }
 
 type bluetoothSwitchResult struct {
-	ID    string `json:"id"`
-	State string `json:"state" jsonschema:"设备状态：on 开启，off 关闭"`
-	On    bool   `json:"on"`
+	ID      string `json:"id"`
+	State   string `json:"state" jsonschema:"设备状态：on 开启，off 关闭"`
+	On      bool   `json:"on"`
+	Pending bool   `json:"pending,omitempty"`
+	Note    string `json:"note,omitempty"`
 }
 
 type switchRef struct {
@@ -452,7 +498,7 @@ func (s *Server) getSystemTime(_ context.Context, _ *mcp.CallToolRequest, _ stru
 }
 
 func (s *Server) listSwitches(_ context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, switchList, error) {
-	out := switchList{Switches: make([]switchInfo, 0), BluetoothSwitches: []BluetoothSwitch{}}
+	out := switchList{Switches: make([]switchInfo, 0), BluetoothSwitches: []BluetoothSwitch{}, XiaomiSwitches: []XiaomiSwitch{}}
 	for _, pin := range board.Pins() {
 		info := s.switchInfo(pin.BCM)
 		// 只返回带别名的开关：未命名的裸引脚对调用方没有可引用的名称，
@@ -461,6 +507,9 @@ func (s *Server) listSwitches(_ context.Context, _ *mcp.CallToolRequest, _ struc
 			continue
 		}
 		out.Switches = append(out.Switches, info)
+	}
+	if s.cfg.XiaomiSwitches != nil {
+		out.XiaomiSwitches = append(out.XiaomiSwitches, s.cfg.XiaomiSwitches()...)
 	}
 	if s.cfg.BluetoothSwitches != nil {
 		for _, device := range s.cfg.BluetoothSwitches() {
@@ -471,6 +520,27 @@ func (s *Server) listSwitches(_ context.Context, _ *mcp.CallToolRequest, _ struc
 		}
 	}
 	return nil, out, nil
+}
+
+func (s *Server) getXiaomiSwitch(_ context.Context, _ *mcp.CallToolRequest, input xiaomiSwitchRef) (*mcp.CallToolResult, xiaomiSwitchResult, error) {
+	if s.cfg.XiaomiStatus == nil {
+		return nil, xiaomiSwitchResult{}, errors.New("小米蓝牙开关不可用")
+	}
+	on, err := s.cfg.XiaomiStatus(input.ID)
+	return nil, xiaomiSwitchResult{ID: input.ID, On: on}, err
+}
+
+func (s *Server) setXiaomiSwitch(_ context.Context, _ *mcp.CallToolRequest, input xiaomiSwitchInput) (*mcp.CallToolResult, xiaomiSwitchResult, error) {
+	if s.cfg.XiaomiSet == nil {
+		return nil, xiaomiSwitchResult{}, errors.New("小米蓝牙开关不可用")
+	}
+	if queued, err := s.queueSwitchConfirm("xiaomi", input.ID, input.On); err != nil {
+		return nil, xiaomiSwitchResult{}, err
+	} else if queued {
+		return nil, xiaomiSwitchResult{ID: input.ID, On: input.On, Pending: true, Note: pendingSwitchNote}, nil
+	}
+	on, err := s.cfg.XiaomiSet(input.ID, input.On)
+	return nil, xiaomiSwitchResult{ID: input.ID, On: on}, err
 }
 
 func (s *Server) getBluetoothSwitch(ctx context.Context, _ *mcp.CallToolRequest, input bluetoothSwitchRef) (*mcp.CallToolResult, bluetoothSwitchResult, error) {
@@ -497,10 +567,29 @@ func (s *Server) getSwitch(_ context.Context, _ *mcp.CallToolRequest, input swit
 	return nil, s.switchInfo(pin), nil
 }
 
+const pendingSwitchNote = "已提交待人工确认，请在 pi-panel 面板的“后台设置 → 开关操作确认”中确认后执行。"
+
+// queueSwitchConfirm asks the host to queue the operation when confirmation is
+// required. It returns true when the caller must stop and report a pending op.
+func (s *Server) queueSwitchConfirm(kind, target string, on bool) (bool, error) {
+	if s.cfg.RequestSwitchConfirm == nil {
+		return false, nil
+	}
+	return s.cfg.RequestSwitchConfirm(kind, target, on)
+}
+
 func (s *Server) setSwitch(_ context.Context, _ *mcp.CallToolRequest, input setSwitchInput) (*mcp.CallToolResult, switchInfo, error) {
 	pin, err := s.resolvePin(input.Pin, input.Name)
 	if err != nil {
 		return nil, switchInfo{}, err
+	}
+	if queued, err := s.queueSwitchConfirm("gpio", fmt.Sprint(pin), input.On); err != nil {
+		return nil, switchInfo{}, err
+	} else if queued {
+		info := s.switchInfo(pin)
+		info.Pending = true
+		info.Note = pendingSwitchNote
+		return nil, info, nil
 	}
 	if err := s.applySwitch(pin, input.On); err != nil {
 		return nil, switchInfo{}, err

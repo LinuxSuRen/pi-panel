@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -31,14 +32,16 @@ import (
 )
 
 type serveOptions struct {
-	listen   string
-	dataDir  string
-	chip     string
-	backend  string
-	debug    bool
-	mcp      bool
-	mcpToken string
-	sso      ssoOptions
+	listen      string
+	dataDir     string
+	chip        string
+	backend     string
+	debug       bool
+	mcp         bool
+	mcpToken    string
+	meshState   string
+	meshUnicast string
+	sso         ssoOptions
 }
 
 type ssoOptions struct {
@@ -69,6 +72,8 @@ func newServeCmd(info BuildInfo) *cobra.Command {
 	flags.BoolVar(&opts.debug, "debug", false, "输出调试日志")
 	flags.BoolVar(&opts.mcp, "mcp", true, "启用 MCP 服务（Streamable HTTP，位于 /mcp）")
 	flags.StringVar(&opts.mcpToken, "mcp-token", envOrDefault("PI_PANEL_MCP_TOKEN", ""), "MCP 访问令牌；留空时自动生成并保存到数据目录")
+	flags.StringVar(&opts.meshState, "mesh-state", envOrDefault("PI_PANEL_MESH_STATE", ""), "BLE Mesh 节点状态文件路径，重启后复用同一节点；留空表示不持久化")
+	flags.StringVar(&opts.meshUnicast, "mesh-unicast", envOrDefault("PI_PANEL_MESH_UNICAST", "0x0100"), "面板节点在蓝牙 Mesh 网络中的 unicast 地址（0x0001-0x7FFF）")
 	flags.StringVar(&opts.sso.issuer, "sso-issuer", envOrDefault("PI_PANEL_SSO_ISSUER", ""), "home-gate 的 issuer 地址，例如 http://raspberrypi.local")
 	flags.StringVar(&opts.sso.clientID, "sso-client-id", envOrDefault("PI_PANEL_SSO_CLIENT_ID", ""), "OIDC 客户端 ID")
 	flags.StringVar(&opts.sso.clientSecret, "sso-client-secret", envOrDefault("PI_PANEL_SSO_CLIENT_SECRET", ""), "OIDC 客户端密钥，建议用环境变量提供")
@@ -163,6 +168,11 @@ func runServe(ctx context.Context, info BuildInfo, opts *serveOptions) error {
 		powerAction = system.Power
 	}
 
+	meshUnicast, err := parseMeshUnicast(opts.meshUnicast)
+	if err != nil {
+		return err
+	}
+
 	srv, err := server.New(server.Config{
 		Store:         st,
 		GPIO:          controller,
@@ -179,12 +189,19 @@ func runServe(ctx context.Context, info BuildInfo, opts *serveOptions) error {
 		ThermalStatus: thermalMonitorStatus(thermalMonitor),
 		OneWire:       oneWire,
 		PowerAction:   powerAction,
+		MeshStatePath: opts.meshState,
+		MeshUnicast:   meshUnicast,
 		MCPToken:      mcpToken,
 		StartedAt:     time.Now(),
 	})
 	if err != nil {
 		return err
 	}
+	defer func() {
+		if err := srv.Close(); err != nil {
+			slog.Warn("释放蓝牙 Mesh 连接失败", "error", err)
+		}
+	}()
 
 	listener, err := net.Listen("tcp", opts.listen)
 	if err != nil {
@@ -317,6 +334,19 @@ func openController(backend, chip string) (gpio.Controller, error) {
 	default:
 		return nil, fmt.Errorf("未知的 GPIO 后端 %q，可选 auto、native、mock", backend)
 	}
+}
+
+// parseMeshUnicast accepts decimal or 0x-prefixed mesh unicast addresses.
+func parseMeshUnicast(value string) (uint16, error) {
+	trimmed := strings.TrimSpace(value)
+	if trimmed == "" {
+		return 0x0100, nil
+	}
+	parsed, err := strconv.ParseUint(trimmed, 0, 16)
+	if err != nil || parsed == 0 || parsed > 0x7fff {
+		return 0, fmt.Errorf("无效的蓝牙 Mesh 主地址 %q，应为 0x0001-0x7FFF", value)
+	}
+	return uint16(parsed), nil
 }
 
 func restorePins(st *store.Store, controller gpio.Controller) {

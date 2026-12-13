@@ -27,3 +27,21 @@ devices:
       sources:
         - label: Nordic Semiconductor 关于 Mobike 智能锁的公告
           url: https://www.nordicsemi.com/Nordic-news/2017/06/Mobike-smart-lock
+  - names:
+      - yutai.plug.fsov7m
+    profile:
+      vendor: 小米生态链（米家智能插座）
+      product: yutai.plug.fsov7m 智能插座（BLE Mesh）
+      category: 智能插座
+      protocol: BLE Mesh（MiBeacon 0xFE95 广播，产品 ID 0x6630）
+      confidence: name_match
+      summary: 广播名称为米家生态链插座型号命名格式（厂商.plug.型号）；实测广播携带 MiBeacon 0xFE95 service data 且帧控制含 Mesh 标志位，控制需 BLE Mesh 网络接入。
+  - names:
+      - ax01.switch.bln31
+    profile:
+      vendor: 小米生态链（米家智能开关）
+      product: ax01.switch.bln31 智能开关（BLE Mesh）
+      category: 智能开关
+      protocol: BLE Mesh（MiBeacon 0xFE95 广播，产品 ID 0x6c6f）
+      confidence: name_match
+      summary: 广播名称为米家生态链开关型号命名格式（厂商.switch.型号）；实测广播携带 MiBeacon 0xFE95 service data 且帧控制含 Mesh 标志位，控制需 BLE Mesh 网络接入。

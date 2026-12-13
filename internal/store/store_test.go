@@ -443,3 +443,67 @@ func TestTasksPersist(t *testing.T) {
 		t.Fatalf("unexpected tasks after updates: %+v", values)
 	}
 }
+
+func TestXiaomiStatePersists(t *testing.T) {
+	dir := t.TempDir()
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SaveXiaomiLogin(XiaomiKeys{
+		NetKey:  "00112233445566778899AABBCCDDEEFF",
+		AppKey:  "ffeeddccbbaa99887766554433221100",
+		IVIndex: 3,
+	}, []XiaomiDevice{
+		{DID: "did-1", Name: "客厅灯", Model: "yeelink.light.bslamp2", Unicast: 0x0104, HasUnicast: true},
+		{DID: "did-2", Name: "台灯", Model: "yeelink.light.lamp1"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	state := s.Xiaomi()
+	if state.Keys == nil || state.Keys.NetKey != "00112233445566778899aabbccddeeff" {
+		t.Fatalf("keys not canonicalised: %+v", state.Keys)
+	}
+	if state.Keys.Imported {
+		t.Fatal("fresh keys must not be marked imported")
+	}
+	if len(state.Devices) != 2 || state.Devices[0].On != nil {
+		t.Fatalf("devices = %+v", state.Devices)
+	}
+	if _, err := s.SetXiaomiDevicePower("did-1", true); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetXiaomiKeysImported(true); err != nil {
+		t.Fatal(err)
+	}
+
+	// A repeated login for the same account must keep the on/off state and the
+	// local Mesh import flag instead of resetting them.
+	if _, err := s.SaveXiaomiLogin(XiaomiKeys{
+		NetKey:  "00112233445566778899aabbccddeeff",
+		AppKey:  "ffeeddccbbaa99887766554433221100",
+		IVIndex: 3,
+	}, []XiaomiDevice{
+		{DID: "did-1", Name: "客厅灯", Unicast: 0x0104, HasUnicast: true},
+		{DID: "did-2", Name: "台灯"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state = reloaded.Xiaomi()
+	if state.Keys == nil || !state.Keys.Imported {
+		t.Fatalf("import flag was not preserved: %+v", state.Keys)
+	}
+	if len(state.Devices) != 2 || state.Devices[0].On == nil || !*state.Devices[0].On {
+		t.Fatalf("device power was not preserved: %+v", state.Devices)
+	}
+	if _, err := reloaded.SetXiaomiDevicePower("missing", true); !errors.Is(err, ErrXiaomiMissing) {
+		t.Fatalf("missing device = %v, want ErrXiaomiMissing", err)
+	}
+	if _, err := reloaded.SaveXiaomiLogin(XiaomiKeys{NetKey: "bad", AppKey: "bad"}, nil); !errors.Is(err, ErrXiaomiInvalid) {
+		t.Fatalf("bad keys = %v, want ErrXiaomiInvalid", err)
+	}
+}

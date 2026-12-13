@@ -35,6 +35,7 @@ import (
 	"github.com/LinuxSuRen/pi-panel/internal/task"
 	"github.com/LinuxSuRen/pi-panel/internal/thermal"
 	"github.com/LinuxSuRen/pi-panel/internal/w1"
+	"github.com/LinuxSuRen/pi-panel/internal/xiaomi"
 )
 
 const (
@@ -70,6 +71,16 @@ type Config struct {
 	OneWire       OneWireManager
 	PowerAction   func(context.Context, string, string) error
 	Bluetooth     bluetooth.Controller
+	// XiaomiAuth starts Mi Home QR logins. Nil uses the real Mi Cloud client.
+	XiaomiAuth XiaomiAuth
+	// XiaomiMesh lazily opens the BlueZ Mesh client. Nil uses the real client
+	// unless the GPIO backend is mock.
+	XiaomiMesh func() (MeshController, error)
+	// MeshStatePath is the optional BlueZ node state file used to reuse a node
+	// after a restart.
+	MeshStatePath string
+	// MeshUnicast is the panel node address inside the Bluetooth Mesh network.
+	MeshUnicast uint16
 	// MCPToken enables the MCP endpoint at /mcp when non-empty. Requests must
 	// send it as an "Authorization: Bearer <token>" header.
 	MCPToken  string
@@ -108,6 +119,13 @@ type Server struct {
 	bluetoothStates     map[string]mcpserver.BluetoothSwitch
 	bluetoothReadings   map[string]bluetoothReading
 	bluetoothRevision   uint64
+	pendingSwitchMu     sync.Mutex
+	pendingSwitches     map[string]*pendingSwitchOp
+	xiaomiMu            sync.Mutex
+	xiaomiLogins        map[string]*xiaomiLoginSession
+	xiaomiMeshMu        sync.Mutex
+	xiaomiMesh          MeshController
+	xiaomiMeshReady     bool
 }
 
 // New validates cfg and registers every route.
@@ -145,6 +163,17 @@ func New(cfg Config) (*Server, error) {
 	if cfg.Bluetooth == nil {
 		cfg.Bluetooth = bluetooth.NewController()
 	}
+	if cfg.XiaomiAuth == nil {
+		cfg.XiaomiAuth = xiaomiCloudAuth{client: xiaomi.NewCloudClient()}
+	}
+	if cfg.MeshUnicast == 0 {
+		cfg.MeshUnicast = meshUnicastFromEnv()
+	} else if cfg.MeshUnicast > 0x7fff {
+		return nil, fmt.Errorf("蓝牙 Mesh 主地址 0x%04X 超出 0x0001-0x7FFF", cfg.MeshUnicast)
+	}
+	if cfg.XiaomiMesh == nil {
+		cfg.XiaomiMesh = defaultMeshOpener(cfg)
+	}
 	s := &Server{
 		cfg:     cfg,
 		mux:     http.NewServeMux(),
@@ -158,20 +187,24 @@ func New(cfg Config) (*Server, error) {
 	}
 	if cfg.MCPToken != "" {
 		mcpSrv, err := mcpserver.New(mcpserver.Config{
-			Store:             cfg.Store,
-			GPIO:              cfg.GPIO,
-			Sensors:           cfg.Sensors,
-			Temperature:       cfg.Temperature,
-			Buses:             cfg.Buses,
-			Metrics:           cfg.Metrics,
-			Hostname:          cfg.Hostname,
-			Model:             cfg.Model,
-			Version:           cfg.Version,
-			StartedAt:         cfg.StartedAt,
-			RequestPower:      s.power.create,
-			BluetoothSwitches: s.bluetoothSwitches,
-			BluetoothStatus:   s.readBluetoothSwitch,
-			BluetoothSet:      s.setBluetoothSwitch,
+			Store:                cfg.Store,
+			GPIO:                 cfg.GPIO,
+			Sensors:              cfg.Sensors,
+			Temperature:          cfg.Temperature,
+			Buses:                cfg.Buses,
+			Metrics:              cfg.Metrics,
+			Hostname:             cfg.Hostname,
+			Model:                cfg.Model,
+			Version:              cfg.Version,
+			StartedAt:            cfg.StartedAt,
+			RequestPower:         s.power.create,
+			BluetoothSwitches:    s.bluetoothSwitches,
+			BluetoothStatus:      s.readBluetoothSwitch,
+			BluetoothSet:         s.setBluetoothSwitch,
+			XiaomiSwitches:       s.xiaomiSwitches,
+			XiaomiStatus:         s.readXiaomiSwitch,
+			XiaomiSet:            s.controlXiaomiSwitch,
+			RequestSwitchConfirm: s.RequestSwitchConfirm,
 		})
 		if err != nil {
 			return nil, fmt.Errorf("create mcp server: %w", err)
@@ -195,6 +228,10 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/settings", s.requireAuth(s.handleGetSettings))
 	s.mux.HandleFunc("PUT /api/settings/thermal", s.requireAuth(s.handleUpdateThermal))
 	s.mux.HandleFunc("PUT /api/settings/mcp", s.requireAuth(s.handleUpdateMCP))
+	s.mux.HandleFunc("PUT /api/settings/switches", s.requireAuth(s.handleUpdateSwitches))
+	s.mux.HandleFunc("GET /api/switches/pending", s.requireAuth(s.handlePendingSwitches))
+	s.mux.HandleFunc("POST /api/switches/pending/{id}/confirm", s.requireAuth(s.handleConfirmPendingSwitch))
+	s.mux.HandleFunc("DELETE /api/switches/pending/{id}", s.requireAuth(s.handleCancelPendingSwitch))
 	s.mux.HandleFunc("GET /api/settings/mcp/token", s.requireAuth(s.handleMCPToken))
 	s.mux.HandleFunc("GET /api/system", s.requireAuth(s.handleSystem))
 	s.mux.HandleFunc("GET /api/dashboard", s.requireAuth(s.handleDashboard))
@@ -216,6 +253,11 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("DELETE /api/bluetooth/devices/{id}", s.requireAuth(s.handleBluetoothDelete))
 	s.mux.HandleFunc("GET /api/bluetooth/devices/{id}/status", s.requireAuth(s.handleBluetoothStatus))
 	s.mux.HandleFunc("PUT /api/bluetooth/devices/{id}/power", s.requireAuth(s.handleBluetoothPower))
+	s.mux.HandleFunc("POST /api/xiaomi/login", s.requireAuth(s.handleXiaomiLoginStart))
+	s.mux.HandleFunc("GET /api/xiaomi/login/{id}", s.requireAuth(s.handleXiaomiLoginPoll))
+	s.mux.HandleFunc("GET /api/xiaomi/devices", s.requireAuth(s.handleXiaomiDevices))
+	s.mux.HandleFunc("PUT /api/xiaomi/devices/{id}/power", s.requireAuth(s.handleXiaomiPower))
+	s.mux.HandleFunc("GET /api/xiaomi/status", s.requireAuth(s.handleXiaomiStatus))
 	s.mux.HandleFunc("GET /api/gpios", s.requireAuth(s.handleListGPIO))
 	s.mux.HandleFunc("PUT /api/gpios/{pin}", s.requireAuth(s.handleSetPinConfig))
 	s.mux.HandleFunc("PUT /api/gpios/{pin}/level", s.requireAuth(s.handleSetLevel))
@@ -489,6 +531,27 @@ func (s *Server) handleUpdateThermal(w http.ResponseWriter, r *http.Request) {
 	}
 	result := s.settingsData()
 	result["thermal"] = thermalSettings
+	writeData(w, http.StatusOK, result)
+}
+
+func (s *Server) handleUpdateSwitches(w http.ResponseWriter, r *http.Request) {
+	var update struct {
+		RequireConfirm *bool `json:"require_confirm"`
+	}
+	if !decodeJSON(w, r, &update) {
+		return
+	}
+	if update.RequireConfirm == nil {
+		writeError(w, http.StatusBadRequest, "invalid_request")
+		return
+	}
+	if err := s.cfg.Store.SetSwitchesRequireConfirm(*update.RequireConfirm); err != nil {
+		slog.Error("save switch settings", "error", err)
+		writeError(w, http.StatusInternalServerError, "internal")
+		return
+	}
+	result := s.settingsData()
+	result["switches"] = s.cfg.Store.Settings().Switches
 	writeData(w, http.StatusOK, result)
 }
 

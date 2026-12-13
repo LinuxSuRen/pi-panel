@@ -136,48 +136,56 @@ func (n *native) scanLocked(parent context.Context, includeOther bool) ([]Candid
 	}()
 	var resultsMu sync.Mutex
 	type observed struct {
-		serial string
-		mac    string
-		rssi   int16
-		name   string
-		kind   string
+		serial   string
+		mac      string
+		rssi     int16
+		name     string
+		kind     string
+		mibeacon *MiBeaconFrame
 	}
 	results := make(map[string]observed)
 	err := n.adapter.Scan(func(_ *ble.Adapter, r ble.ScanResult) {
 		address := r.Address.String()
-		if includeOther {
-			resultsMu.Lock()
-			current := results[address]
-			if name := r.LocalName(); name != "" {
-				current.name = name
-			}
-			if r.HasServiceUUID(ble.New16BitUUID(0x1812)) {
-				current.kind = "peripheral"
-			} else if r.HasServiceUUID(ble.New16BitUUID(0x180d)) {
-				current.kind = "health"
-			}
-			current.rssi = r.RSSI
-			results[address] = current
-			resultsMu.Unlock()
+		resultsMu.Lock()
+		current := results[address]
+		if name := r.LocalName(); name != "" {
+			current.name = name
 		}
-		for _, data := range r.ManufacturerData() {
-			if data.CompanyID != 0x06a8 {
-				continue
-			}
-			serial, mac := advertisement(data.Data)
-			if mac == "" {
-				if address, err := net.ParseMAC(r.Address.String()); err == nil && len(address) == 6 {
-					mac = strings.ToUpper(hex.EncodeToString(address))
+		if r.HasServiceUUID(ble.New16BitUUID(0x1812)) {
+			current.kind = "peripheral"
+		} else if r.HasServiceUUID(ble.New16BitUUID(0x180d)) {
+			current.kind = "health"
+		}
+		results[address] = current
+		resultsMu.Unlock()
+		if includeOther {
+			for _, data := range r.ManufacturerData() {
+				if data.CompanyID != 0x06a8 {
+					continue
 				}
+				serial, mac := advertisement(data.Data)
+				if mac == "" {
+					if address, err := net.ParseMAC(r.Address.String()); err == nil && len(address) == 6 {
+						mac = strings.ToUpper(hex.EncodeToString(address))
+					}
+				}
+				resultsMu.Lock()
+				current := results[address]
+				if serial != "" {
+					current.serial = serial
+				}
+				if mac != "" {
+					current.mac = mac
+				}
+				current.rssi = r.RSSI
+				results[address] = current
+				resultsMu.Unlock()
 			}
+		}
+		if frame, ok := miBeaconFromAdvertisement(r.ServiceData()); ok {
 			resultsMu.Lock()
 			current := results[address]
-			if serial != "" {
-				current.serial = serial
-			}
-			if mac != "" {
-				current.mac = mac
-			}
+			current.mibeacon = frame
 			current.rssi = r.RSSI
 			results[address] = current
 			resultsMu.Unlock()
@@ -198,6 +206,21 @@ func (n *native) scanLocked(parent context.Context, includeOther bool) ([]Candid
 	defer resultsMu.Unlock()
 	out := make([]Candidate, 0, len(results))
 	for address, current := range results {
+		if current.mibeacon != nil {
+			device := Device{
+				ID:        "xiaomi-" + current.mibeacon.MAC,
+				Name:      "小米蓝牙设备",
+				Address:   current.mibeacon.MAC,
+				MAC:       current.mibeacon.MAC,
+				Type:      "xiaomi_ble",
+				Transport: "ble",
+			}
+			if current.name != "" {
+				device.Name = current.name
+			}
+			out = append(out, Candidate{Device: device, RSSI: current.rssi, MiBeacon: current.mibeacon})
+			continue
+		}
 		device := Device{ID: current.mac, Name: "美的蓝牙风扇", Address: address, Serial: current.serial, MAC: current.mac}
 		if len(current.serial) == 14 && current.serial[8:10] == "AC" {
 			device.Name = "美的蓝牙空调"
