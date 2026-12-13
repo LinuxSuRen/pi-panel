@@ -70,6 +70,22 @@ type MeshController interface {
 	Close() error
 }
 
+// XiaomiGATT 通过 MIoT BLE v2 直连（FE95 服务 + 安全芯片登录）控制一台设备。
+// 这条路径不需要 Mesh 网络密钥，也不需要网关，是插座类设备的首选通道。
+type XiaomiGATT interface {
+	SetPower(ctx context.Context, mac string, ltmk []byte, siid, piid int, on bool) error
+}
+
+// openXiaomiGATT 是变量，测试可替换为假实现；nil 适配器表示使用默认 hci0。
+var openXiaomiGATT = func() (XiaomiGATT, error) { return xiaomi.OpenGATTMesh(nil) }
+
+const (
+	// xiaomiGATTSwitchSIID / PIID 是米家 Switch 服务的开关属性（云 model 中
+	// 插座与灯类设备普遍使用 siid=2, piid=1，类型 bool）。
+	xiaomiGATTSwitchSIID = 2
+	xiaomiGATTSwitchPIID = 1
+)
+
 // xiaomiCloudAuth adapts the Mi Home cloud client to XiaomiAuth.
 type xiaomiCloudAuth struct {
 	client *xiaomi.CloudClient
@@ -215,7 +231,7 @@ func (s *Server) handleXiaomiLoginPoll(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.deleteXiaomiLogin(id)
-		writeData(w, http.StatusOK, map[string]any{"state": "done", "devices": devices})
+		writeData(w, http.StatusOK, map[string]any{"state": "done", "devices": publicXiaomiDevices(devices)})
 	default: // xiaomi.PollError
 		writeData(w, http.StatusOK, map[string]any{"state": "error", "error": xiaomiLoginFailedMessage})
 	}
@@ -228,7 +244,7 @@ func (s *Server) handleXiaomiDevices(w http.ResponseWriter, _ *http.Request) {
 	if devices == nil {
 		devices = []store.XiaomiDevice{}
 	}
-	writeData(w, http.StatusOK, devices)
+	writeData(w, http.StatusOK, publicXiaomiDevices(devices))
 }
 
 // handleXiaomiStatus summarises the login and Mesh readiness.
@@ -272,31 +288,113 @@ func (s *Server) handleXiaomiPower(w http.ResponseWriter, r *http.Request) {
 		writeXiaomiError(w, store.ErrXiaomiMissing)
 		return
 	}
-	if !device.HasUnicast || device.Unicast == 0 {
-		writeXiaomiError(w, errXiaomiUnicastMissing)
-		return
+	power := *req.Power
+	ctx := r.Context()
+
+	// 插座类设备优先走 GATT 直连：BlueZ Mesh 的 SetOnOff 只是"已发出"，无法
+	// 感知设备是否响应，而这里能拿到设备的属性回读。直连失败再回退 Mesh。
+	controlled := false
+	var gattErr error
+	if shouldUseXiaomiGATT(device) && s.cfg.GPIO.Name() != "mock" {
+		if err := s.setXiaomiPowerViaGATT(ctx, device, power); err != nil {
+			gattErr = err
+			slog.Warn("[xiaomi][控制] GATT 直连失败，回退蓝牙 Mesh", "device", device.DID, "error", err)
+		} else {
+			controlled = true
+		}
 	}
-	if err := s.ensureXiaomiMesh(); err != nil {
-		writeXiaomiError(w, err)
-		return
+	if !controlled {
+		if !device.HasUnicast || device.Unicast == 0 {
+			writeXiaomiError(w, errXiaomiUnicastMissing)
+			return
+		}
+		if err := s.ensureXiaomiMesh(); err != nil {
+			writeXiaomiError(w, err)
+			return
+		}
+		mesh := s.xiaomiMeshInstance()
+		if mesh == nil {
+			writeXiaomiError(w, errMeshUnavailable)
+			return
+		}
+		if err := mesh.SetOnOff(device.Unicast, power); err != nil {
+			slog.Warn("[xiaomi][控制] 发送开关指令失败", "device", device.DID, "unicast", device.Unicast, "error", err)
+			if gattErr != nil {
+				err = errors.Join(err, gattErr)
+			}
+			writeXiaomiError(w, fmt.Errorf("%w: %v", errMeshControlFailed, err))
+			return
+		}
 	}
-	mesh := s.xiaomiMeshInstance()
-	if mesh == nil {
-		writeXiaomiError(w, errMeshUnavailable)
-		return
-	}
-	if err := mesh.SetOnOff(device.Unicast, *req.Power); err != nil {
-		slog.Warn("[xiaomi][控制] 发送开关指令失败", "device", device.DID, "unicast", device.Unicast, "error", err)
-		writeXiaomiError(w, fmt.Errorf("%w: %v", errMeshControlFailed, err))
-		return
-	}
-	updated, err := s.cfg.Store.SetXiaomiDevicePower(device.DID, *req.Power)
+
+	updated, err := s.cfg.Store.SetXiaomiDevicePower(device.DID, power)
 	if err != nil {
 		slog.Error("[xiaomi][控制] 保存设备状态失败", "device", device.DID, "error", err)
 		writeError(w, http.StatusInternalServerError, "internal")
 		return
 	}
-	writeData(w, http.StatusOK, map[string]any{"device": updated, "power": *req.Power})
+	writeData(w, http.StatusOK, map[string]any{"device": publicXiaomiDevice(updated), "power": power})
+}
+
+// shouldUseXiaomiGATT 判断设备是否应优先尝试 GATT 直连：只有插座类设备
+// （云 model 含 .plug.）且云端下发了 gatt_ltmk 时才走这条路径。
+func shouldUseXiaomiGATT(device *store.XiaomiDevice) bool {
+	return device != nil &&
+		strings.Contains(strings.ToLower(device.Model), ".plug.") &&
+		strings.TrimSpace(device.GattLTMK) != ""
+}
+
+// setXiaomiPowerViaGATT 用 gatt_ltmk 建立一次直连会话并回读确认。
+// 密钥只在本函数内解码，任何错误信息与日志都不包含密钥内容。
+func (s *Server) setXiaomiPowerViaGATT(ctx context.Context, device *store.XiaomiDevice, on bool) error {
+	ltmk, err := decodeGATTLTMK(device.GattLTMK)
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(device.MAC) == "" {
+		return errors.New("设备缺少蓝牙地址")
+	}
+	client, err := openXiaomiGATT()
+	if err != nil {
+		return err
+	}
+	if client == nil {
+		return errors.New("GATT 直连客户端不可用")
+	}
+	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	defer cancel()
+	return client.SetPower(ctx, device.MAC, ltmk, xiaomiGATTSwitchSIID, xiaomiGATTSwitchPIID, on)
+}
+
+// decodeGATTLTMK 解码云端 gatt_ltmk。米家返回 64 位十六进制；兼容 base64。
+func decodeGATTLTMK(value string) ([]byte, error) {
+	raw := strings.TrimSpace(value)
+	if raw == "" {
+		return nil, errors.New("设备缺少 gatt_ltmk")
+	}
+	if decoded, err := hex.DecodeString(raw); err == nil && len(decoded) == 32 {
+		return decoded, nil
+	}
+	if decoded, err := base64.StdEncoding.DecodeString(raw); err == nil && len(decoded) == 32 {
+		return decoded, nil
+	}
+	return nil, errors.New("gatt_ltmk 格式无效")
+}
+
+// publicXiaomiDevice 去掉只能留在服务端的直连密钥，避免它们随 API 响应
+// 进入浏览器、日志或前端状态。GattLTMK/DeviceKey 从不下发。
+func publicXiaomiDevice(device store.XiaomiDevice) store.XiaomiDevice {
+	device.GattLTMK = ""
+	device.DeviceKey = ""
+	return device
+}
+
+func publicXiaomiDevices(devices []store.XiaomiDevice) []store.XiaomiDevice {
+	out := make([]store.XiaomiDevice, 0, len(devices))
+	for _, device := range devices {
+		out = append(out, publicXiaomiDevice(device))
+	}
+	return out
 }
 
 // saveXiaomiLogin converts the cloud result into the persisted shape.

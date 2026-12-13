@@ -208,6 +208,28 @@ export async function updateThermalProtection(config) {
   return payload ? payload.thermal : null
 }
 
+export async function updateSwitches(payload) {
+  return request('/api/settings/switches', {
+    method: 'PUT',
+    body: JSON.stringify(payload),
+  })
+}
+
+export async function listPendingSwitches() {
+  const body = await request('/api/switches/pending')
+  return body.pending || []
+}
+
+export async function confirmPendingSwitch(id) {
+  const body = await request(`/api/switches/pending/${encodeURIComponent(id)}/confirm`, { method: 'POST' })
+  return body.pending || []
+}
+
+export async function cancelPendingSwitch(id) {
+  const body = await request(`/api/switches/pending/${encodeURIComponent(id)}`, { method: 'DELETE' })
+  return body.pending || []
+}
+
 export async function updateMCP(enabled) {
   const payload = await request('/api/settings/mcp', {
     method: 'PUT',

@@ -119,6 +119,8 @@ type Server struct {
 	bluetoothStates     map[string]mcpserver.BluetoothSwitch
 	bluetoothReadings   map[string]bluetoothReading
 	bluetoothRevision   uint64
+	pendingSwitchMu     sync.Mutex
+	pendingSwitches     map[string]*pendingSwitchOp
 	xiaomiMu            sync.Mutex
 	xiaomiLogins        map[string]*xiaomiLoginSession
 	xiaomiMeshMu        sync.Mutex
@@ -185,23 +187,24 @@ func New(cfg Config) (*Server, error) {
 	}
 	if cfg.MCPToken != "" {
 		mcpSrv, err := mcpserver.New(mcpserver.Config{
-			Store:             cfg.Store,
-			GPIO:              cfg.GPIO,
-			Sensors:           cfg.Sensors,
-			Temperature:       cfg.Temperature,
-			Buses:             cfg.Buses,
-			Metrics:           cfg.Metrics,
-			Hostname:          cfg.Hostname,
-			Model:             cfg.Model,
-			Version:           cfg.Version,
-			StartedAt:         cfg.StartedAt,
-			RequestPower:      s.power.create,
-			BluetoothSwitches: s.bluetoothSwitches,
-			BluetoothStatus:   s.readBluetoothSwitch,
-			BluetoothSet:      s.setBluetoothSwitch,
-			XiaomiSwitches:    s.xiaomiSwitches,
-			XiaomiStatus:      s.readXiaomiSwitch,
-			XiaomiSet:         s.controlXiaomiSwitch,
+			Store:                cfg.Store,
+			GPIO:                 cfg.GPIO,
+			Sensors:              cfg.Sensors,
+			Temperature:          cfg.Temperature,
+			Buses:                cfg.Buses,
+			Metrics:              cfg.Metrics,
+			Hostname:             cfg.Hostname,
+			Model:                cfg.Model,
+			Version:              cfg.Version,
+			StartedAt:            cfg.StartedAt,
+			RequestPower:         s.power.create,
+			BluetoothSwitches:    s.bluetoothSwitches,
+			BluetoothStatus:      s.readBluetoothSwitch,
+			BluetoothSet:         s.setBluetoothSwitch,
+			XiaomiSwitches:       s.xiaomiSwitches,
+			XiaomiStatus:         s.readXiaomiSwitch,
+			XiaomiSet:            s.controlXiaomiSwitch,
+			RequestSwitchConfirm: s.RequestSwitchConfirm,
 		})
 		if err != nil {
 			return nil, fmt.Errorf("create mcp server: %w", err)
@@ -225,6 +228,10 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/settings", s.requireAuth(s.handleGetSettings))
 	s.mux.HandleFunc("PUT /api/settings/thermal", s.requireAuth(s.handleUpdateThermal))
 	s.mux.HandleFunc("PUT /api/settings/mcp", s.requireAuth(s.handleUpdateMCP))
+	s.mux.HandleFunc("PUT /api/settings/switches", s.requireAuth(s.handleUpdateSwitches))
+	s.mux.HandleFunc("GET /api/switches/pending", s.requireAuth(s.handlePendingSwitches))
+	s.mux.HandleFunc("POST /api/switches/pending/{id}/confirm", s.requireAuth(s.handleConfirmPendingSwitch))
+	s.mux.HandleFunc("DELETE /api/switches/pending/{id}", s.requireAuth(s.handleCancelPendingSwitch))
 	s.mux.HandleFunc("GET /api/settings/mcp/token", s.requireAuth(s.handleMCPToken))
 	s.mux.HandleFunc("GET /api/system", s.requireAuth(s.handleSystem))
 	s.mux.HandleFunc("GET /api/dashboard", s.requireAuth(s.handleDashboard))
@@ -524,6 +531,27 @@ func (s *Server) handleUpdateThermal(w http.ResponseWriter, r *http.Request) {
 	}
 	result := s.settingsData()
 	result["thermal"] = thermalSettings
+	writeData(w, http.StatusOK, result)
+}
+
+func (s *Server) handleUpdateSwitches(w http.ResponseWriter, r *http.Request) {
+	var update struct {
+		RequireConfirm *bool `json:"require_confirm"`
+	}
+	if !decodeJSON(w, r, &update) {
+		return
+	}
+	if update.RequireConfirm == nil {
+		writeError(w, http.StatusBadRequest, "invalid_request")
+		return
+	}
+	if err := s.cfg.Store.SetSwitchesRequireConfirm(*update.RequireConfirm); err != nil {
+		slog.Error("save switch settings", "error", err)
+		writeError(w, http.StatusInternalServerError, "internal")
+		return
+	}
+	result := s.settingsData()
+	result["switches"] = s.cfg.Store.Settings().Switches
 	writeData(w, http.StatusOK, result)
 }
 

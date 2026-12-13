@@ -162,10 +162,13 @@ type Config struct {
 	RequestPower      func(action string) (string, error)
 	BluetoothSwitches func() []BluetoothSwitch
 	XiaomiSwitches    func() []XiaomiSwitch
-	XiaomiStatus      func(string) (bool, error)
-	XiaomiSet         func(string, bool) (bool, error)
-	BluetoothStatus   func(context.Context, string) (bool, error)
-	BluetoothSet      func(context.Context, string, bool) (bool, error)
+	// RequestSwitchConfirm queues a switch operation when confirmation is
+	// required and reports whether the operation was queued instead of run.
+	RequestSwitchConfirm func(kind, target string, on bool) (bool, error)
+	XiaomiStatus         func(string) (bool, error)
+	XiaomiSet            func(string, bool) (bool, error)
+	BluetoothStatus      func(context.Context, string) (bool, error)
+	BluetoothSet         func(context.Context, string, bool) (bool, error)
 }
 
 // Server registers the MCP tools and serves the Streamable HTTP transport.
@@ -341,6 +344,8 @@ type switchInfo struct {
 	Inverted       bool   `json:"inverted" jsonschema:"为 true 时低电平表示设备开启"`
 	Managed        bool   `json:"managed" jsonschema:"面板是否已接管该引脚并驱动输出"`
 	TemporaryUntil string `json:"temporary_until,omitempty" jsonschema:"临时开启的自动关闭时间（RFC3339）"`
+	Pending        bool   `json:"pending,omitempty" jsonschema:"操作已提交待人工确认，尚未执行"`
+	Note           string `json:"note,omitempty" jsonschema:"给调用方的说明"`
 }
 
 type switchList struct {
@@ -369,8 +374,10 @@ type xiaomiSwitchInput struct {
 }
 
 type xiaomiSwitchResult struct {
-	ID string `json:"id"`
-	On bool   `json:"on"`
+	ID      string `json:"id"`
+	On      bool   `json:"on"`
+	Pending bool   `json:"pending,omitempty"`
+	Note    string `json:"note,omitempty"`
 }
 
 type BluetoothSwitch struct {
@@ -392,9 +399,11 @@ type bluetoothSwitchInput struct {
 }
 
 type bluetoothSwitchResult struct {
-	ID    string `json:"id"`
-	State string `json:"state" jsonschema:"设备状态：on 开启，off 关闭"`
-	On    bool   `json:"on"`
+	ID      string `json:"id"`
+	State   string `json:"state" jsonschema:"设备状态：on 开启，off 关闭"`
+	On      bool   `json:"on"`
+	Pending bool   `json:"pending,omitempty"`
+	Note    string `json:"note,omitempty"`
 }
 
 type switchRef struct {
@@ -525,6 +534,11 @@ func (s *Server) setXiaomiSwitch(_ context.Context, _ *mcp.CallToolRequest, inpu
 	if s.cfg.XiaomiSet == nil {
 		return nil, xiaomiSwitchResult{}, errors.New("小米蓝牙开关不可用")
 	}
+	if queued, err := s.queueSwitchConfirm("xiaomi", input.ID, input.On); err != nil {
+		return nil, xiaomiSwitchResult{}, err
+	} else if queued {
+		return nil, xiaomiSwitchResult{ID: input.ID, On: input.On, Pending: true, Note: pendingSwitchNote}, nil
+	}
 	on, err := s.cfg.XiaomiSet(input.ID, input.On)
 	return nil, xiaomiSwitchResult{ID: input.ID, On: on}, err
 }
@@ -553,10 +567,29 @@ func (s *Server) getSwitch(_ context.Context, _ *mcp.CallToolRequest, input swit
 	return nil, s.switchInfo(pin), nil
 }
 
+const pendingSwitchNote = "已提交待人工确认，请在 pi-panel 面板的“后台设置 → 开关操作确认”中确认后执行。"
+
+// queueSwitchConfirm asks the host to queue the operation when confirmation is
+// required. It returns true when the caller must stop and report a pending op.
+func (s *Server) queueSwitchConfirm(kind, target string, on bool) (bool, error) {
+	if s.cfg.RequestSwitchConfirm == nil {
+		return false, nil
+	}
+	return s.cfg.RequestSwitchConfirm(kind, target, on)
+}
+
 func (s *Server) setSwitch(_ context.Context, _ *mcp.CallToolRequest, input setSwitchInput) (*mcp.CallToolResult, switchInfo, error) {
 	pin, err := s.resolvePin(input.Pin, input.Name)
 	if err != nil {
 		return nil, switchInfo{}, err
+	}
+	if queued, err := s.queueSwitchConfirm("gpio", fmt.Sprint(pin), input.On); err != nil {
+		return nil, switchInfo{}, err
+	} else if queued {
+		info := s.switchInfo(pin)
+		info.Pending = true
+		info.Note = pendingSwitchNote
+		return nil, info, nil
 	}
 	if err := s.applySwitch(pin, input.On); err != nil {
 		return nil, switchInfo{}, err

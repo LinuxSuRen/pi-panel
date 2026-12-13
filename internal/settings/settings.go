@@ -29,8 +29,16 @@ var ErrInvalid = errors.New("系统设置参数无效")
 
 // Settings is the root document for system settings.
 type Settings struct {
-	Thermal ThermalProtection `json:"thermal"`
-	MCP     MCP               `json:"mcp"`
+	Thermal  ThermalProtection `json:"thermal"`
+	MCP      MCP               `json:"mcp"`
+	Switches Switches          `json:"switches"`
+}
+
+// Switches controls how MCP switch operations are executed.
+type Switches struct {
+	// RequireConfirm queues MCP switch operations for manual confirmation in
+	// the panel instead of executing them immediately. Defaults to false.
+	RequireConfirm bool `json:"require_confirm"`
 }
 
 // MCP controls whether the MCP endpoint accepts requests.
@@ -64,7 +72,7 @@ type ThermalUpdate struct {
 
 // Default returns settings initialized with safe defaults.
 func Default() Settings {
-	return Settings{Thermal: DefaultThermalProtection(), MCP: MCP{Enabled: true}}
+	return Settings{Thermal: DefaultThermalProtection(), MCP: MCP{Enabled: true}, Switches: Switches{}}
 }
 
 // DefaultThermalProtection returns the built-in protection configuration.

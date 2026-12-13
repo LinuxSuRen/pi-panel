@@ -1,6 +1,6 @@
 <script setup>
 import { computed, nextTick, onMounted, reactive, ref } from 'vue'
-import { getMCPToken, getSettings, updateMCP, updateThermalProtection } from '../api'
+import { cancelPendingSwitch, confirmPendingSwitch, getMCPToken, getSettings, listPendingSwitches, updateMCP, updateSwitches, updateThermalProtection } from '../api'
 import { notify } from '../toast'
 
 const props = defineProps({
@@ -22,6 +22,9 @@ const saving = ref(false)
 const savingMCP = ref(false)
 const copyingMCP = ref(false)
 const mcp = ref(null)
+const switchConfirm = ref(false)
+const savingSwitchConfirm = ref(false)
+const pendingSwitches = ref([])
 const manualMCPConfig = ref('')
 const manualMCPInput = ref(null)
 const loadError = ref('')
@@ -80,6 +83,8 @@ async function load() {
     apply(payload.thermal || defaults)
     status.value = payload.status || {}
     mcp.value = payload.mcp
+    switchConfirm.value = Boolean(payload.switches && payload.switches.require_confirm)
+    await refreshPendingSwitches()
   } catch (error) {
     if (!handleError(error)) loadError.value = error.message
   } finally {
@@ -88,6 +93,47 @@ async function load() {
 }
 
 onMounted(load)
+
+async function toggleSwitchConfirm() {
+  if (savingSwitchConfirm.value) return
+  savingSwitchConfirm.value = true
+  try {
+    const payload = await updateSwitches({ require_confirm: !switchConfirm.value })
+    switchConfirm.value = Boolean(payload.switches && payload.switches.require_confirm)
+    await refreshPendingSwitches()
+    notify(switchConfirm.value ? '开关操作需二次确认已开启' : '开关操作需二次确认已关闭')
+  } catch (err) {
+    notify(errorMessage(err), 'error')
+  } finally {
+    savingSwitchConfirm.value = false
+  }
+}
+
+async function refreshPendingSwitches() {
+  try {
+    pendingSwitches.value = await listPendingSwitches()
+  } catch (err) {
+    notify(errorMessage(err), 'error')
+  }
+}
+
+async function confirmSwitch(item) {
+  try {
+    pendingSwitches.value = await confirmPendingSwitch(item.id)
+    notify(`已执行：${item.name || item.target} ${item.on ? '开启' : '关闭'}`)
+  } catch (err) {
+    notify(errorMessage(err), 'error')
+  }
+}
+
+async function cancelSwitch(item) {
+  try {
+    pendingSwitches.value = await cancelPendingSwitch(item.id)
+    notify('已取消待确认操作')
+  } catch (err) {
+    notify(errorMessage(err), 'error')
+  }
+}
 
 async function toggleMCP() {
   if (savingMCP.value || !mcp.value.available) return
@@ -213,6 +259,40 @@ async function save() {
     </section>
 
     <template v-else>
+      <section class="panel-card">
+        <div class="panel-card__head">
+          <div>
+            <h2>开关操作二次确认</h2>
+            <p class="muted">开启后，通过 MCP（语音/自动化）调用 GPIO、蓝牙或小米开关不会立即执行，而是在下方生成待确认操作，需在面板点击确认。默认关闭。</p>
+          </div>
+          <button
+            class="switch"
+            type="button"
+            role="switch"
+            aria-label="开关操作二次确认"
+            :aria-checked="switchConfirm ? 'true' : 'false'"
+            :disabled="savingSwitchConfirm"
+            @click="toggleSwitchConfirm"
+          >
+            <span class="switch__track"><span class="switch__thumb"></span></span>
+            <span class="switch__text">{{ switchConfirm ? '已开启' : '已关闭' }}</span>
+          </button>
+        </div>
+        <div v-if="pendingSwitches.length" class="sensor-list">
+          <article v-for="item in pendingSwitches" :key="item.id" class="sensor-row">
+            <div class="sensor-row__main">
+              <strong>{{ item.name || item.target }}</strong>
+              <div class="sensor-row__meta">{{ item.kind }} · {{ item.on ? '开启' : '关闭' }} · 待确认</div>
+            </div>
+            <div class="sensor-row__actions">
+              <button class="btn btn--primary btn--sm" type="button" @click="confirmSwitch(item)">确认执行</button>
+              <button class="btn btn--ghost btn--sm" type="button" @click="cancelSwitch(item)">取消</button>
+            </div>
+          </article>
+        </div>
+        <p v-else class="muted">暂无待确认操作。</p>
+        <button class="btn btn--ghost" type="button" @click="refreshPendingSwitches">刷新待确认列表</button>
+      </section>
       <section class="panel-card">
         <div class="panel-card__head">
           <div>

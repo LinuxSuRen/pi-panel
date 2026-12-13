@@ -214,6 +214,14 @@ func (s *Store) Settings() settings.Settings {
 	return s.data.Settings.Clone()
 }
 
+// SetSwitchesRequireConfirm persists the switch confirmation policy.
+func (s *Store) SetSwitchesRequireConfirm(enabled bool) error {
+	return s.update(func(d *Data) error {
+		d.Settings.Switches.RequireConfirm = enabled
+		return nil
+	})
+}
+
 // SetMCPEnabled persists the MCP endpoint setting.
 func (s *Store) SetMCPEnabled(enabled bool) error {
 	return s.update(func(d *Data) error {
