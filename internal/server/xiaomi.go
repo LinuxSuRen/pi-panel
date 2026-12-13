@@ -291,40 +291,9 @@ func (s *Server) handleXiaomiPower(w http.ResponseWriter, r *http.Request) {
 	power := *req.Power
 	ctx := r.Context()
 
-	// 插座类设备优先走 GATT 直连：BlueZ Mesh 的 SetOnOff 只是"已发出"，无法
-	// 感知设备是否响应，而这里能拿到设备的属性回读。直连失败再回退 Mesh。
-	controlled := false
-	var gattErr error
-	if shouldUseXiaomiGATT(device) && s.cfg.GPIO.Name() != "mock" {
-		if err := s.setXiaomiPowerViaGATT(ctx, device, power); err != nil {
-			gattErr = err
-			slog.Warn("[xiaomi][控制] GATT 直连失败，回退蓝牙 Mesh", "device", device.DID, "error", err)
-		} else {
-			controlled = true
-		}
-	}
-	if !controlled {
-		if !device.HasUnicast || device.Unicast == 0 {
-			writeXiaomiError(w, errXiaomiUnicastMissing)
-			return
-		}
-		if err := s.ensureXiaomiMesh(); err != nil {
-			writeXiaomiError(w, err)
-			return
-		}
-		mesh := s.xiaomiMeshInstance()
-		if mesh == nil {
-			writeXiaomiError(w, errMeshUnavailable)
-			return
-		}
-		if err := mesh.SetOnOff(device.Unicast, power); err != nil {
-			slog.Warn("[xiaomi][控制] 发送开关指令失败", "device", device.DID, "unicast", device.Unicast, "error", err)
-			if gattErr != nil {
-				err = errors.Join(err, gattErr)
-			}
-			writeXiaomiError(w, fmt.Errorf("%w: %v", errMeshControlFailed, err))
-			return
-		}
+	if err := s.controlXiaomiDevice(ctx, device, power); err != nil {
+		writeXiaomiError(w, err)
+		return
 	}
 
 	updated, err := s.cfg.Store.SetXiaomiDevicePower(device.DID, power)
@@ -334,6 +303,39 @@ func (s *Server) handleXiaomiPower(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeData(w, http.StatusOK, map[string]any{"device": publicXiaomiDevice(updated), "power": power})
+}
+
+// controlXiaomiDevice applies a power state: GATT direct connection first for
+// plug-type devices (GATT reports the actual attribute), Mesh broadcast as a
+// fallback. Shared by the HTTP handler and the MCP tool path.
+func (s *Server) controlXiaomiDevice(ctx context.Context, device *store.XiaomiDevice, power bool) error {
+	var gattErr error
+	if shouldUseXiaomiGATT(device) && s.cfg.GPIO.Name() != "mock" {
+		if err := s.setXiaomiPowerViaGATT(ctx, device, power); err != nil {
+			gattErr = err
+			slog.Warn("[xiaomi][控制] GATT 直连失败，回退蓝牙 Mesh", "device", device.DID, "error", err)
+		} else {
+			return nil
+		}
+	}
+	if !device.HasUnicast || device.Unicast == 0 {
+		return errXiaomiUnicastMissing
+	}
+	if err := s.ensureXiaomiMesh(); err != nil {
+		return err
+	}
+	mesh := s.xiaomiMeshInstance()
+	if mesh == nil {
+		return errMeshUnavailable
+	}
+	if err := mesh.SetOnOff(device.Unicast, power); err != nil {
+		slog.Warn("[xiaomi][控制] 发送开关指令失败", "device", device.DID, "unicast", device.Unicast, "error", err)
+		if gattErr != nil {
+			err = errors.Join(err, gattErr)
+		}
+		return fmt.Errorf("%w: %v", errMeshControlFailed, err)
+	}
+	return nil
 }
 
 // shouldUseXiaomiGATT 判断设备是否应优先尝试 GATT 直连：只有插座类设备
@@ -641,16 +643,8 @@ func (s *Server) controlXiaomiSwitch(did string, on bool) (bool, error) {
 	if !device.HasUnicast || device.Unicast == 0 {
 		return false, errXiaomiUnicastMissing
 	}
-	if err := s.ensureXiaomiMesh(); err != nil {
+	if err := s.controlXiaomiDevice(context.Background(), device, on); err != nil {
 		return false, err
-	}
-	mesh := s.xiaomiMeshInstance()
-	if mesh == nil {
-		return false, errMeshUnavailable
-	}
-	if err := mesh.SetOnOff(device.Unicast, on); err != nil {
-		slog.Warn("[xiaomi][控制] 发送开关指令失败", "device", device.DID, "unicast", device.Unicast, "error", err)
-		return false, fmt.Errorf("%w: %v", errMeshControlFailed, err)
 	}
 	if _, err := s.cfg.Store.SetXiaomiDevicePower(device.DID, on); err != nil {
 		return false, err
