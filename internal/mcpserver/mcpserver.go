@@ -5,6 +5,7 @@ package mcpserver
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -24,10 +25,119 @@ const (
 	instructions = "pi-panel 是树莓派设备管理面板。使用 list_switches 查看已命名（alias）的 GPIO 开关和蓝牙电子开关；未命名引脚不会列出；蓝牙状态是上次读取的结果，null 为未知。" +
 		"使用 get_bluetooth_switch 和 set_bluetooth_switch 按蓝牙设备 ID 读取或控制，使用 set_switch 按别名或 GPIO 打开/关闭设备，使用 list_sensors 或 read_sensor 读取 DS18B20 温度，" +
 		"使用 get_system_status 查看 SoC 温度、CPU、内存和磁盘，使用 get_system_time 查看系统时间。使用 reboot_system 或 shutdown_system 请求本机重启或关机，并在面板确认页面输入密码。设备状态中的 on 已按“低电平开启”反相语义换算，" +
-		"level 始终是物理电平。"
+		"level 始终是物理电平。写操作会被客户端自动回读验证，工具返回文本不代表最终结论。"
 	defaultTemporaryMinutes = 10
 	maxTemporaryMinutes     = 1440
+	// contractExtension is the tools/list extension key carrying the
+	// audio-wake tool execution contract (docs/mcp-tool-contract.md §1-§2).
+	// The official go-sdk exposes tool-level extension data through the
+	// standard `_meta` field (mcp.Meta), so the contract travels there.
+	contractExtension = "audio-wake/contract"
 )
+
+// contractPreflight mirrors the preflight object of the contract schema v1.
+type contractPreflight struct {
+	Type        string   `json:"type"`
+	ListTool    string   `json:"listTool"`
+	ArgField    string   `json:"argField"`
+	NameField   string   `json:"nameField"`
+	AliasFields []string `json:"aliasFields,omitempty"`
+	OnAmbiguous string   `json:"onAmbiguous"`
+	OnMiss      string   `json:"onMiss"`
+	FanOut      bool     `json:"fanOut"`
+}
+
+// contractExpect describes how the expected state derives from tool arguments.
+type contractExpect struct {
+	Arg        string `json:"arg"`
+	TrueValue  string `json:"trueValue"`
+	FalseValue string `json:"falseValue"`
+}
+
+// contractVerify mirrors the verify object of the contract schema v1.
+type contractVerify struct {
+	ReadTool      string            `json:"readTool"`
+	KeyMap        map[string]string `json:"keyMap"`
+	StateField    string            `json:"stateField"`
+	Expect        contractExpect    `json:"expect"`
+	RetryDelaysMS []int             `json:"retryDelaysMS"`
+}
+
+// toolContract mirrors the contract schema v1 (docs/mcp-tool-contract.md §2).
+type toolContract struct {
+	Version   int                `json:"version"`
+	Preflight *contractPreflight `json:"preflight,omitempty"`
+	Verify    *contractVerify    `json:"verify,omitempty"`
+}
+
+// switchContract is the contract for set_switch and set_switch_temporary.
+func switchContract() toolContract {
+	return toolContract{
+		Version: 1,
+		Preflight: &contractPreflight{
+			Type:        "entity-list",
+			ListTool:    "list_switches",
+			ArgField:    "name",
+			NameField:   "name",
+			AliasFields: []string{"alias"},
+			OnAmbiguous: "clarify",
+			OnMiss:      "reject",
+			FanOut:      true,
+		},
+		Verify: &contractVerify{
+			ReadTool:      "get_switch",
+			KeyMap:        map[string]string{"name": "name"},
+			StateField:    "state",
+			Expect:        contractExpect{Arg: "on", TrueValue: "on", FalseValue: "off"},
+			RetryDelaysMS: []int{500, 1500, 3000},
+		},
+	}
+}
+
+// bluetoothContract is the contract for set_bluetooth_switch. The device is
+// addressed by the bluetooth_switches `id` field, and `name` is the spoken
+// alias used for fuzzy matching.
+func bluetoothContract() toolContract {
+	return toolContract{
+		Version: 1,
+		Preflight: &contractPreflight{
+			Type:        "entity-list",
+			ListTool:    "list_switches",
+			ArgField:    "id",
+			NameField:   "id",
+			AliasFields: []string{"name"},
+			OnAmbiguous: "clarify",
+			OnMiss:      "reject",
+			FanOut:      true,
+		},
+		Verify: &contractVerify{
+			ReadTool:      "get_bluetooth_switch",
+			KeyMap:        map[string]string{"id": "id"},
+			StateField:    "state",
+			Expect:        contractExpect{Arg: "on", TrueValue: "on", FalseValue: "off"},
+			RetryDelaysMS: []int{500, 1500, 3000},
+		},
+	}
+}
+
+// contractMeta packs a contract as the tool's `_meta` extension payload.
+func contractMeta(contract toolContract) mcp.Meta {
+	raw, err := json.Marshal(contract)
+	if err != nil {
+		// The contract is composed of fixed literals; marshaling cannot fail.
+		panic(fmt.Sprintf("marshal tool contract: %v", err))
+	}
+	return mcp.Meta{contractExtension: json.RawMessage(raw)}
+}
+
+// stateString renders the stable on/off state value read back by clients
+// (docs/mcp-tool-contract.md §4.2).
+func stateString(on bool) string {
+	if on {
+		return "on"
+	}
+	return "off"
+}
 
 // SensorReader supplies live readings for configured sensors.
 type SensorReader interface {
@@ -141,6 +251,8 @@ func (s *Server) registerTools() {
 		Name:        "set_switch",
 		Title:       "打开或关闭电子开关",
 		Description: "按别名（name）或 BCM GPIO 编号（pin）打开或关闭设备。会自动处理“低电平开启”的反相语义，并取消该引脚上已有的临时开启定时器。",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false},
+		Meta:        contractMeta(switchContract()),
 	}, s.setSwitch)
 	mcp.AddTool(s.server, &mcp.Tool{
 		Name: "get_bluetooth_switch", Title: "读取蓝牙开关",
@@ -150,11 +262,15 @@ func (s *Server) registerTools() {
 	mcp.AddTool(s.server, &mcp.Tool{
 		Name: "set_bluetooth_switch", Title: "控制蓝牙开关",
 		Description: "按设备 ID 打开或关闭蓝牙开关；空调可能影响无法读取的高级设置。",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false},
+		Meta:        contractMeta(bluetoothContract()),
 	}, s.setBluetoothSwitch)
 	mcp.AddTool(s.server, &mcp.Tool{
 		Name:        "set_switch_temporary",
 		Title:       "临时打开电子开关",
 		Description: "打开设备并在指定分钟数后自动关闭。默认 10 分钟，范围 1-1440 分钟；重复调用会替换旧的临时任务。",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false},
+		Meta:        contractMeta(switchContract()),
 	}, s.setSwitchTemporary)
 	mcp.AddTool(s.server, &mcp.Tool{
 		Name:        "list_sensors",
@@ -190,13 +306,13 @@ func (s *Server) registerTools() {
 		Name:        "reboot_system",
 		Title:       "请求重启树莓派",
 		Description: "请求重启本机，返回需要用户在浏览器打开的确认页面路径；确认并验证 sudo 密码之前不会执行。",
-		Annotations: &mcp.ToolAnnotations{DestructiveHint: new(true)},
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: new(true)},
 	}, s.rebootSystem)
 	mcp.AddTool(s.server, &mcp.Tool{
 		Name:        "shutdown_system",
 		Title:       "请求关闭树莓派",
 		Description: "请求关闭本机，返回需要用户在浏览器打开的确认页面路径；确认并验证 sudo 密码之前不会执行。",
-		Annotations: &mcp.ToolAnnotations{DestructiveHint: new(true)},
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: new(true)},
 	}, s.shutdownSystem)
 }
 
@@ -205,6 +321,7 @@ type switchInfo struct {
 	Pin            int    `json:"pin" jsonschema:"BCM GPIO 编号"`
 	PhysicalPin    int    `json:"physical_pin" jsonschema:"40-pin 排针上的物理引脚编号"`
 	Alias          string `json:"alias,omitempty" jsonschema:"用户设置的开关别名"`
+	State          string `json:"state" jsonschema:"设备状态：on 开启，off 关闭"`
 	On             bool   `json:"on" jsonschema:"设备是否开启，已按反相语义换算"`
 	Level          int    `json:"level" jsonschema:"物理电平：0 表示低电平，1 表示高电平"`
 	Inverted       bool   `json:"inverted" jsonschema:"为 true 时低电平表示设备开启"`
@@ -236,8 +353,9 @@ type bluetoothSwitchInput struct {
 }
 
 type bluetoothSwitchResult struct {
-	ID string `json:"id"`
-	On bool   `json:"on"`
+	ID    string `json:"id"`
+	State string `json:"state" jsonschema:"设备状态：on 开启，off 关闭"`
+	On    bool   `json:"on"`
 }
 
 type switchRef struct {
@@ -358,7 +476,7 @@ func (s *Server) getBluetoothSwitch(ctx context.Context, _ *mcp.CallToolRequest,
 		return nil, bluetoothSwitchResult{}, errors.New("蓝牙开关不可用")
 	}
 	on, err := s.cfg.BluetoothStatus(ctx, input.ID)
-	return nil, bluetoothSwitchResult{ID: input.ID, On: on}, err
+	return nil, bluetoothSwitchResult{ID: input.ID, State: stateString(on), On: on}, err
 }
 
 func (s *Server) setBluetoothSwitch(ctx context.Context, _ *mcp.CallToolRequest, input bluetoothSwitchInput) (*mcp.CallToolResult, bluetoothSwitchResult, error) {
@@ -366,7 +484,7 @@ func (s *Server) setBluetoothSwitch(ctx context.Context, _ *mcp.CallToolRequest,
 		return nil, bluetoothSwitchResult{}, errors.New("蓝牙开关不可用")
 	}
 	on, err := s.cfg.BluetoothSet(ctx, input.ID, input.On)
-	return nil, bluetoothSwitchResult{ID: input.ID, On: on}, err
+	return nil, bluetoothSwitchResult{ID: input.ID, State: stateString(on), On: on}, err
 }
 
 func (s *Server) getSwitch(_ context.Context, _ *mcp.CallToolRequest, input switchRef) (*mcp.CallToolResult, switchInfo, error) {
@@ -513,11 +631,13 @@ func (s *Server) switchInfo(pin int) switchInfo {
 		}
 	}
 	physical, _ := board.Physical(pin)
+	on := isOn(level, state.Inverted)
 	info := switchInfo{
 		Pin:         pin,
 		PhysicalPin: physical,
 		Alias:       state.Alias,
-		On:          isOn(level, state.Inverted),
+		State:       stateString(on),
+		On:          on,
 		Level:       level,
 		Inverted:    state.Inverted,
 		Managed:     managed,
