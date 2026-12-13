@@ -33,6 +33,11 @@ type MeshDevice struct {
 	Room       string `json:"room,omitempty"`
 	Unicast    uint16 `json:"unicast,omitempty"`
 	HasUnicast bool   `json:"has_unicast"`
+	// GattLTMK is the per-device BLE GATT local transport master key returned by
+	// Mi Home for direct GATT control; DeviceKey is the mesh device key. Both
+	// are secrets and must never be logged.
+	GattLTMK  string `json:"gatt_ltmk,omitempty"`
+	DeviceKey string `json:"device_key,omitempty"`
 }
 
 type deviceRow struct {
@@ -200,6 +205,8 @@ func (c *CloudClient) queryMeshDevices(ctx context.Context, client *http.Client,
 		}
 		device.Room = row.Room
 		device.Unicast, device.HasUnicast = meshUnicast(detail, row)
+		device.GattLTMK = mapString(detail, "gatt_ltmk", "ltmk")
+		device.DeviceKey = mapString(detail, "device_key")
 		detailKeys := make([]string, 0, len(detail))
 		for k := range detail {
 			detailKeys = append(detailKeys, k)

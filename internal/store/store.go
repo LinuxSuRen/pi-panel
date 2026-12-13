@@ -114,6 +114,9 @@ type XiaomiDevice struct {
 	Unicast    uint16 `json:"unicast"`
 	HasUnicast bool   `json:"has_unicast"`
 	On         *bool  `json:"on,omitempty"`
+	// Direct GATT control secrets (never logged).
+	GattLTMK  string `json:"gatt_ltmk,omitempty"`
+	DeviceKey string `json:"device_key,omitempty"`
 }
 
 // Store guards the panel document and writes it atomically.

@@ -311,6 +311,8 @@ func (s *Server) saveXiaomiLogin(keys xiaomi.MeshKeys) ([]store.XiaomiDevice, er
 			Room:       device.Room,
 			Unicast:    device.Unicast,
 			HasUnicast: device.HasUnicast,
+			GattLTMK:   device.GattLTMK,
+			DeviceKey:  device.DeviceKey,
 		})
 	}
 	stored, err := s.cfg.Store.SaveXiaomiLogin(store.XiaomiKeys{
