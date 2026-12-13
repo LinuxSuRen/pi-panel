@@ -134,7 +134,13 @@ func decodeDeviceRows(raw json.RawMessage) ([]deviceRow, error) {
 func (c *CloudClient) queryMeshDevices(ctx context.Context, client *http.Client, creds credentials, rows []deviceRow) []MeshDevice {
 	candidates := make([]deviceRow, 0, len(rows))
 	for _, row := range rows {
-		if row.DID == "" || !row.looksLikeMesh() {
+		if row.DID == "" {
+			continue
+		}
+		// query_dev is the authoritative test: ask about anything that is not
+		// obviously a Wi-Fi/IR gateway. Model prefixes are only a fallback
+		// hint because new ecosystem brands (e.g. yutai) keep appearing.
+		if !row.looksLikeMesh() && !row.maybeBleOnly() {
 			continue
 		}
 		candidates = append(candidates, row)
@@ -215,6 +221,14 @@ func (r deviceRow) looksLikeMesh() bool {
 	if model == "xiaomi.light.bar2" || strings.Contains(model, ".virtual") {
 		return false
 	}
+	// Explicit Mesh product categories: plugs and wall switches named
+	// "<brand>.plug.<model>" / "<brand>.switch.<model>" are BLE Mesh nodes even
+	// when the brand prefix is not in the list above (verified with
+	// yutai.plug.fsov7m and ax01.switch.bln31).
+	if strings.Contains(model, ".plug.") || strings.Contains(model, ".switch.") ||
+		strings.Contains(model, "blemesh") || strings.Contains(model, "mesh") {
+		return true
+	}
 	hasMeshURN := strings.Contains(strings.ToLower(r.URN), ":0000c8")
 	switch r.PID {
 	case "16", "21":
@@ -249,6 +263,28 @@ func (r deviceRow) looksLikeMesh() bool {
 		}
 	}
 	return false
+}
+
+// maybeBleOnly reports whether a row could be a BLE device even though its
+// model prefix is unknown: no Wi-Fi coordinates, no gateway-only DID and no
+// obviously non-BLE category token.
+func (r deviceRow) maybeBleOnly() bool {
+	if r.LocalIP != "" || r.BSSID != "" || r.SSID != "" {
+		return false
+	}
+	model := strings.ToLower(r.Model)
+	if model == "" {
+		return false
+	}
+	for _, token := range nonMeshModelTokens {
+		if strings.Contains(model, token) {
+			return false
+		}
+	}
+	if strings.Contains(model, "gateway") || strings.Contains(model, "virtual") {
+		return false
+	}
+	return true
 }
 
 func isDigits(s string) bool {
@@ -573,7 +609,7 @@ var meshModelPrefixes = []string{
 	"xiaomi.", "mijia.", "lumi.", "aqara.", "linp.", "yeelink.", "yilai.",
 	"ptx.", "lemesh.", "leshi.", "iot.", "qudian.", "dooya.", "babai.",
 	"opple.", "philips.", "nvc.", "nvcsmt.", "cuco.", "giot.", "090615.",
-	"lipro.", "aupu.", "novo.", "isa.", "zimi.",
+	"lipro.", "aupu.", "novo.", "isa.", "zimi.", "yutai.", "smarto.", "jx.",
 }
 
 // nonMeshDIDPrefixes identify gateway, Wi-Fi and virtual-group entries that
