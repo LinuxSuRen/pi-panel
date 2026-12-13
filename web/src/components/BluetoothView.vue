@@ -3,7 +3,9 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import {
   addBluetoothDevice, deleteBluetoothDevice, getBluetoothDevices, getBluetoothVersion,
   getBluetoothStatus, discoverBluetoothDevices, setBluetoothPower,
-  startBluetoothPairing, getBluetoothPairing, replyBluetoothPairing, cancelBluetoothPairing
+  startBluetoothScan, heartbeatBluetoothScan,
+  startBluetoothPairing, getBluetoothPairing, replyBluetoothPairing, cancelBluetoothPairing,
+  ApiError
 } from '../api'
 import { notify } from '../toast'
 
@@ -24,6 +26,7 @@ const unnamedTopologyCount = computed(() => candidates.value.filter(item => !has
 const states = ref({})
 const busy = ref(false)
 const scanned = ref(false)
+const scanning = ref(false)
 const topologyActive = ref(false)
 const topologyScanning = ref(false)
 const error = ref('')
@@ -37,6 +40,8 @@ let disposed = false
 let refreshTimer
 let topologyTimer
 let topologyController
+let scanStream = null
+let heartbeatTimer = null
 
 function hasBluetoothName(item) {
   if (typeof item.name !== 'string') return false
@@ -89,7 +94,8 @@ const topologyLayout = computed(() => {
 const typeNames = {
   midea_ac: '美的空调', headphones: '耳机', phone: '手机', computer: '电脑',
   network: '网络设备', audio: '音频设备', peripheral: '外设', imaging: '影像设备',
-  wearable: '穿戴设备', toy: '玩具', health: '健康设备', unknown: '未知类型'
+  wearable: '穿戴设备', toy: '玩具', health: '健康设备', xiaomi_battery: '小米电池',
+  unknown: '未知类型'
 }
 
 function typeName(item) {
@@ -97,7 +103,9 @@ function typeName(item) {
 }
 
 function profileConfidenceName(confidence) {
-  return confidence === 'name_match' ? '名称匹配（未验证设备真伪）' : '推测，建议核实'
+  if (confidence === 'name_match') return '名称匹配（未验证设备真伪）'
+  if (confidence === 'vendor_beacon') return '厂商广播识别（未验证设备真伪）'
+  return '推测，建议核实'
 }
 
 function topologyName(item) {
@@ -129,6 +137,7 @@ const deviceDetails = computed(() => {
     connected: '连接状态',
     battery: '电量',
     power: '电源状态',
+    present: '在场状态',
     speed_raw: '疑似速度字段'
   }
   const rows = []
@@ -138,9 +147,13 @@ const deviceDetails = computed(() => {
     seen.add(label)
     rows.push({ key: `${rows.length}-${key}`, label, value: formatDetailValue(key, value, item) })
   }
+  if (item.type === 'xiaomi_battery') {
+    add('serial', item.serial, '产品 ID')
+  }
 
   for (const [key, value] of Object.entries(item)) {
     if (key === 'last_status' || key === 'status_error' || key === 'status_pending' || key === 'device_profile') continue
+    if (item.type === 'xiaomi_battery' && key === 'serial') continue
     add(key, value)
   }
 
@@ -178,6 +191,7 @@ function formatDetailValue(key, value, item) {
   if (key === 'paired' || key === 'connected') return value ? '是' : '否'
   if (key === 'unsupported') return value ? '是' : '否'
   if (key === 'power') return value ? '已开启' : '已关闭'
+  if (key === 'present') return value ? '在场广播中' : '已离场（未发现广播）'
   if (typeof value === 'object') return JSON.stringify(value)
   return String(value)
 }
@@ -186,6 +200,36 @@ async function showDetails(item) {
   selectedDevice.value = { ...item }
   await nextTick()
   if (detailDialog.value && !detailDialog.value.open) detailDialog.value.showModal()
+}
+
+const selectedIsAdded = computed(() => {
+  const item = selectedDevice.value
+  return !!item && devices.value.some(device => device.id === item.id)
+})
+
+const canAddSelected = computed(() => {
+  const item = selectedDevice.value
+  if (!item || selectedIsAdded.value) return false
+  if (item.unsupported) return false
+  return candidates.value.some(candidate => candidate.id === item.id)
+})
+
+const addSelectedLabel = computed(() => {
+  const item = selectedDevice.value
+  if (!item) return '添加到当前工具'
+  if (item.type === 'xiaomi_battery') return '添加到当前工具'
+  if (item.serial) return '验证并添加到当前工具'
+  return '配对并添加到当前工具'
+})
+
+async function addSelected() {
+  const item = selectedDevice.value
+  if (!item || busy.value) return
+  if (!names.value[item.id]) {
+    names.value = { ...names.value, [item.id]: item.name }
+  }
+  detailDialog.value?.close()
+  await add(item)
 }
 
 function onDetailBackdrop(event) {
@@ -235,21 +279,76 @@ async function loadBluetoothVersion() {
   }
 }
 
-async function scan() {
-  if (busy.value || topologyActive.value) return
-  busy.value = true
+// startScan keeps a background scan session alive: the server scans
+// continuously, streams every device as soon as it is observed and stops on
+// its own once the page stops sending heartbeats.
+async function startScan() {
+  if (scanning.value || busy.value || topologyActive.value) return
   error.value = ''
   candidates.value = []
-  scanned.value = false
+  names.value = {}
+  scanned.value = true
+  scanning.value = true
   try {
-    candidates.value = await discoverBluetoothDevices()
-    scanned.value = true
-    names.value = Object.fromEntries(candidates.value.map(item => [item.id, item.name]))
+    await startBluetoothScan()
   } catch (err) {
+    scanning.value = false
+    scanned.value = false
     showError(err)
-  } finally {
-    busy.value = false
+    return
   }
+  openScanStream()
+  heartbeatTimer = setInterval(() => {
+    heartbeatBluetoothScan().catch(err => {
+      if (err.code === 'unauthorized' || err.code === 'password_change_required') {
+        emit('auth-error', err)
+        stopScan()
+      }
+    })
+  }, 3000)
+}
+
+function openScanStream() {
+  scanStream?.close()
+  scanStream = new EventSource('/api/bluetooth/scan/stream')
+  scanStream.addEventListener('snapshot', event => {
+    const payload = JSON.parse(event.data)
+    candidates.value = payload.devices || []
+    for (const item of candidates.value) {
+      if (names.value[item.id] == null) names.value = { ...names.value, [item.id]: item.name }
+    }
+    if (!payload.active) stopScan()
+  })
+  scanStream.addEventListener('device', event => {
+    const device = JSON.parse(event.data).device
+    if (candidates.value.some(item => item.id === device.id)) {
+      candidates.value = candidates.value.map(item => item.id === device.id ? device : item)
+    } else {
+      candidates.value = [...candidates.value, device]
+      if (names.value[device.id] == null) {
+        names.value = { ...names.value, [device.id]: device.name }
+      }
+    }
+  })
+  scanStream.addEventListener('removed', event => {
+    const id = JSON.parse(event.data).id
+    candidates.value = candidates.value.filter(item => item.id !== id)
+  })
+  scanStream.addEventListener('failure', event => {
+    const payload = JSON.parse(event.data)
+    showError(new ApiError(payload.code))
+  })
+  scanStream.addEventListener('stopped', () => stopScan())
+}
+
+function stopScan() {
+  scanning.value = false
+  if (heartbeatTimer) {
+    clearInterval(heartbeatTimer)
+    heartbeatTimer = null
+  }
+  scanStream?.close()
+  scanStream = null
 }
 
 async function refreshTopology() {
@@ -281,7 +380,7 @@ async function refreshTopology() {
 }
 
 function startTopology() {
-  if (busy.value || topologyActive.value) return
+  if (busy.value || topologyActive.value || scanning.value) return
   error.value = ''
   candidates.value = []
   scanned.value = true
@@ -300,14 +399,15 @@ function stopTopology() {
 
 async function add(item) {
   if (busy.value) return
-  if (item.type && item.type !== 'midea_ac') {
+  if (item.type && item.type !== 'midea_ac' && item.type !== 'xiaomi_battery') {
     await pair(item)
     return
   }
   busy.value = true
   error.value = ''
   try {
-    const result = await addBluetoothDevice(item.id, names.value[item.id])
+    const name = names.value[item.id] || item.name
+    const result = await addBluetoothDevice(item.id, name)
     states.value = { ...states.value, [item.id]: result }
     candidates.value = candidates.value.filter(candidate => candidate.id !== item.id)
     await load()
@@ -436,6 +536,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   disposed = true
   clearTimeout(refreshTimer)
+  stopScan()
   stopTopology()
   if (pairing.value?.state === 'pairing') {
     cancelBluetoothPairing(pairing.value.id).catch(err => console.error('取消蓝牙配对失败', err))
@@ -453,8 +554,10 @@ onBeforeUnmount(() => {
           <p class="muted">本机适配器协议版本：{{ bluetoothVersionError || bluetoothVersion || '当前系统未提供' }}</p>
         </div>
         <div class="sensor-row__actions">
-          <button class="btn btn--primary btn--sm" type="button" :disabled="busy || topologyActive" @click="scan">扫描蓝牙设备</button>
-          <button class="btn btn--ghost btn--sm" type="button" :disabled="busy || topologyActive" @click="startTopology">查看蓝牙拓扑</button>
+          <button class="btn btn--primary btn--sm" type="button" :disabled="busy || topologyActive" @click="scanning ? stopScan() : startScan()">
+            {{ scanning ? '停止扫描' : '扫描蓝牙设备' }}
+          </button>
+          <button class="btn btn--ghost btn--sm" type="button" :disabled="busy || scanning" @click="startTopology">查看蓝牙拓扑</button>
         </div>
       </div>
       <p v-if="error" class="settings-hint" role="alert">{{ error }}</p>
@@ -466,6 +569,7 @@ onBeforeUnmount(() => {
             <div class="sensor-row__meta">{{ typeName(item) }}<template v-if="item.serial"> · {{ item.serial }}</template></div>
             <div class="sensor-row__meta">设备固件版本：{{ states[item.id]?.firmware_version || item.firmware_version || '系统未提供' }}</div>
             <div v-if="item.type === 'midea_ac'" class="sensor-row__meta">空调开关可能影响无法读取的高级设置</div>
+            <div v-if="item.type === 'xiaomi_battery'" class="sensor-row__meta">电池设备仅广播在场状态，不支持远程开关机</div>
             <div v-if="item.type && item.type !== 'midea_ac' && states[item.id]" class="sensor-row__meta">设备名称：{{ states[item.id].name }}</div>
           </div>
           <div class="sensor-row__reading">
@@ -474,6 +578,9 @@ onBeforeUnmount(() => {
             <template v-else-if="!item.type || item.type === 'midea_ac'">
               {{ typeof states[item.id]?.power !== 'boolean' ? '状态未知' : (states[item.id].power ? '已开启' : '已关闭') }}
               <span v-if="!item.type && states[item.id]?.speed_raw != null"> · 疑似速度字段：{{ states[item.id].speed_raw }}（档位未确认）</span>
+            </template>
+            <template v-else-if="item.type === 'xiaomi_battery'">
+              {{ typeof states[item.id]?.present !== 'boolean' ? '状态未知' : (states[item.id].present ? '在场广播中' : '已离场（未发现广播）') }}
             </template>
             <template v-else-if="!states[item.id]">状态未知</template>
             <template v-else>
@@ -534,6 +641,10 @@ onBeforeUnmount(() => {
     </section>
     <section v-else-if="scanned" class="panel-card">
       <h2>扫描结果</h2>
+      <p class="muted" role="status">
+        <template v-if="scanning">正在连续扫描，发现设备即显示；已发现 {{ visibleCandidates.length }} 台。点击「停止扫描」或离开本页后，后端会自动停止扫描。</template>
+        <template v-else>扫描已停止，以下为后端缓存的结果。</template>
+      </p>
       <p class="muted">请确认设备属于你，并将需要配对的设备设为可发现状态。类型根据广播或设备类别识别，无法识别时显示未知类型。美的空调通过协议握手验证，不使用系统配对。</p>
       <label class="field field--check">
         <input v-model="showUnsupported" type="checkbox" />
@@ -555,7 +666,7 @@ onBeforeUnmount(() => {
             </label>
           </div>
           <button class="btn btn--primary btn--sm" type="button" :disabled="busy || item.unsupported || devices.some(device => device.id === item.id)" @click="add(item)">
-            {{ devices.some(device => device.id === item.id) ? '已添加' : (item.unsupported ? '暂不支持配对' : (item.serial ? '验证并添加' : '配对并添加')) }}
+            {{ devices.some(device => device.id === item.id) ? '已添加' : (item.unsupported ? '暂不支持配对' : (item.type === 'xiaomi_battery' ? '添加' : (item.serial ? '验证并添加' : '配对并添加'))) }}
           </button>
         </article>
       </div>
@@ -606,7 +717,13 @@ onBeforeUnmount(() => {
             rel="noopener noreferrer"
           >{{ source.label }}</a>
         </div>
+        <label v-if="canAddSelected" class="field bluetooth-name">
+          设备名称
+          <input v-model="names[selectedDevice.id]" maxlength="32" :disabled="busy" />
+        </label>
         <footer class="modal__foot">
+          <button v-if="canAddSelected" class="btn btn--primary" type="button" :disabled="busy" @click="addSelected">{{ addSelectedLabel }}</button>
+          <span v-else-if="selectedIsAdded" class="muted">已添加到当前工具</span>
           <span class="spacer"></span>
           <button class="btn btn--ghost" type="button" @click="detailDialog.close()">关闭</button>
         </footer>

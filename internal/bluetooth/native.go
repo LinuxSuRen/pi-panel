@@ -15,6 +15,17 @@ import (
 	ble "tinygo.org/x/bluetooth"
 )
 
+// observedSnapshot is one advertisement's view of a device address.
+type observedSnapshot struct {
+	serial        string
+	mac           string
+	rssi          int16
+	name          string
+	kind          string
+	xiaomiMac     string
+	xiaomiProduct string
+}
+
 type native struct {
 	gate        chan struct{}
 	adapter     *ble.Adapter
@@ -82,14 +93,21 @@ func advertisement(data []byte) (serial, mac string) {
 }
 
 func (n *native) Scan(ctx context.Context) ([]Candidate, error) {
-	return n.scan(ctx, false)
+	return n.scan(ctx, false, nil)
 }
 
 func (n *native) DiscoverBLE(ctx context.Context) ([]Candidate, error) {
-	return n.scan(ctx, true)
+	return n.scan(ctx, true, nil)
 }
 
-func (n *native) scan(ctx context.Context, includeOther bool) ([]Candidate, error) {
+// DiscoverBLEStream reports every device as soon as its identity is observed
+// and additionally returns the authoritative list at the end of the scan
+// window.
+func (n *native) DiscoverBLEStream(ctx context.Context, observer func(Candidate)) ([]Candidate, error) {
+	return n.scan(ctx, true, observer)
+}
+
+func (n *native) scan(ctx context.Context, includeOther bool, observer func(Candidate)) ([]Candidate, error) {
 	type result struct {
 		devices []Candidate
 		err     error
@@ -115,6 +133,10 @@ func (n *native) scan(ctx context.Context, includeOther bool) ([]Candidate, erro
 }
 
 func (n *native) scanLocked(parent context.Context, includeOther bool) ([]Candidate, error) {
+	return n.scanLockedObserved(parent, includeOther, nil)
+}
+
+func (n *native) scanLockedObserved(parent context.Context, includeOther bool, observer func(Candidate)) ([]Candidate, error) {
 	if err := parent.Err(); err != nil {
 		return nil, err
 	}
@@ -135,14 +157,23 @@ func (n *native) scanLocked(parent context.Context, includeOther bool) ([]Candid
 		}
 	}()
 	var resultsMu sync.Mutex
-	type observed struct {
-		serial string
-		mac    string
-		rssi   int16
-		name   string
-		kind   string
+	results := make(map[string]observedSnapshot)
+	emitted := make(map[string]string)
+	notify := func(address string, current observedSnapshot) {
+		if observer == nil {
+			return
+		}
+		candidate, ok := observedCandidate(address, current)
+		if !ok {
+			return
+		}
+		signature := observedSignature(candidate)
+		if emitted[address] == signature {
+			return
+		}
+		emitted[address] = signature
+		observer(candidate)
 	}
-	results := make(map[string]observed)
 	err := n.adapter.Scan(func(_ *ble.Adapter, r ble.ScanResult) {
 		address := r.Address.String()
 		if includeOther {
@@ -159,8 +190,21 @@ func (n *native) scanLocked(parent context.Context, includeOther bool) ([]Candid
 			current.rssi = r.RSSI
 			results[address] = current
 			resultsMu.Unlock()
+			notify(address, current)
 		}
 		for _, data := range r.ManufacturerData() {
+			if data.CompanyID == xiaomiCompanyID {
+				if mac, product, ok := parseXiaomiBeacon(data.Data); ok {
+					resultsMu.Lock()
+					current := results[address]
+					current.xiaomiMac, current.xiaomiProduct = mac, product
+					current.rssi = r.RSSI
+					results[address] = current
+					resultsMu.Unlock()
+					notify(address, current)
+				}
+				continue
+			}
 			if data.CompanyID != 0x06a8 {
 				continue
 			}
@@ -181,6 +225,7 @@ func (n *native) scanLocked(parent context.Context, includeOther bool) ([]Candid
 			current.rssi = r.RSSI
 			results[address] = current
 			resultsMu.Unlock()
+			notify(address, current)
 		}
 	})
 	close(stopped)
@@ -198,6 +243,13 @@ func (n *native) scanLocked(parent context.Context, includeOther bool) ([]Candid
 	defer resultsMu.Unlock()
 	out := make([]Candidate, 0, len(results))
 	for address, current := range results {
+		if current.xiaomiMac != "" && includeOther {
+			device := xiaomiBatteryDevice(address, current.xiaomiMac, current.xiaomiProduct)
+			if Validate(device) == nil {
+				out = append(out, Candidate{Device: device, RSSI: current.rssi})
+				continue
+			}
+		}
 		device := Device{ID: current.mac, Name: "美的蓝牙风扇", Address: address, Serial: current.serial, MAC: current.mac}
 		if len(current.serial) == 14 && current.serial[8:10] == "AC" {
 			device.Name = "美的蓝牙空调"
@@ -401,6 +453,34 @@ func (n *native) Status(ctx context.Context, d Device) (bool, error) {
 	return status.Power, err
 }
 
+// ReadBeaconPresence reports whether the Xiaomi battery beacon is still
+// advertising nearby. The beacon cannot be connected to, so a passive
+// scan is the only way to observe it.
+func (n *native) ReadBeaconPresence(ctx context.Context, d Device) (bool, error) {
+	if d.Type != xiaomiBatteryType {
+		return false, ErrUnsupported
+	}
+	select {
+	case n.gate <- struct{}{}:
+		defer func() { <-n.gate }()
+	case <-ctx.Done():
+		return false, ctx.Err()
+	}
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	candidates, err := n.scanLocked(ctx, true)
+	if err != nil {
+		return false, err
+	}
+	for _, candidate := range candidates {
+		if candidate.ID == d.ID {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 func (n *native) ReadFan(ctx context.Context, d Device) (FanReading, error) {
 	return n.runOperation(ctx, d, nil)
 }
@@ -530,4 +610,43 @@ func (n *native) runOperation(ctx context.Context, d Device, desired *bool) (Fan
 	case result := <-done:
 		return result.reading, result.err
 	}
+}
+
+// observedCandidate builds the preliminary view of a device that is currently
+// being observed mid-scan, so streaming consumers can render it immediately.
+func observedCandidate(address string, current observedSnapshot) (Candidate, bool) {
+	if current.xiaomiMac != "" {
+		device := xiaomiBatteryDevice(address, current.xiaomiMac, current.xiaomiProduct)
+		if Validate(device) == nil {
+			return Candidate{Device: device, RSSI: current.rssi}, true
+		}
+		return Candidate{}, false
+	}
+	if current.serial != "" {
+		device := Device{ID: current.mac, Name: "美的蓝牙风扇", Address: address, Serial: current.serial, MAC: current.mac}
+		if len(current.serial) == 14 && current.serial[8:10] == "AC" {
+			device.Name = "美的蓝牙空调"
+			device.Type = "midea_ac"
+		}
+		if Validate(device) == nil {
+			return Candidate{Device: device, RSSI: current.rssi}, true
+		}
+		return Candidate{}, false
+	}
+	if address == "" {
+		return Candidate{}, false
+	}
+	candidate, err := genericBLECandidate(address, current.name, current.kind, current.rssi)
+	if err != nil {
+		return Candidate{}, false
+	}
+	return candidate, true
+}
+
+// observedSignature identifies a meaningful change of a streamed candidate;
+// the RSSI is bucketed so that minor fluctuations do not re-emit the device.
+func observedSignature(candidate Candidate) string {
+	bucket := int64(candidate.RSSI/10) * 10
+	return fmt.Sprintf("%s|%s|%s|%s|%s|%t|%d",
+		candidate.ID, candidate.Name, candidate.Serial, candidate.MAC, candidate.Type, candidate.Unsupported, bucket)
 }

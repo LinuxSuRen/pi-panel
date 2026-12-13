@@ -27,3 +27,15 @@ devices:
       sources:
         - label: Nordic Semiconductor 关于 Mobike 智能锁的公告
           url: https://www.nordicsemi.com/Nordic-news/2017/06/Mobike-smart-lock
+  - names:
+      - 小米电池
+    profile:
+      vendor: Xiaomi Inc.
+      product: 小米电池（电池供电信标）
+      category: 电池设备 / 在场信标
+      protocol: Xiaomi Present 广播（厂商 ID 0x038F）
+      confidence: vendor_beacon
+      summary: 按小米厂商广播识别的电池供电信标设备；仅广播在场状态，不提供可连接服务，因此无法远程开关机。
+      sources:
+        - label: Bluetooth SIG 分配的厂商 ID 列表（Xiaomi Inc. 0x038F）
+          url: https://www.bluetooth.com/specifications/assigned-numbers/

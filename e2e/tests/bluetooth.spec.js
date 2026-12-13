@@ -1,5 +1,16 @@
 import { expect, test } from '@playwright/test'
 
+function scanStreamResponse(route, devices, { failure } = {}) {
+  const events = [['snapshot', { active: true, scanning: false, devices }]]
+  if (failure) events.push(['failure', { code: failure }])
+  const body = events.map(([name, data]) => `event: ${name}\ndata: ${JSON.stringify(data)}\n\n`).join('')
+  return route.fulfill({
+    status: 200,
+    headers: { 'Content-Type': 'text/event-stream; charset=utf-8' },
+    body
+  })
+}
+
 test('shows statuses read by the server at startup', async ({ page }) => {
   let requests = 0
   await page.route('**/api/**', route => {
@@ -89,7 +100,9 @@ test('discovers, adds, controls and removes a Bluetooth fan', async ({ page }) =
     else if (path === '/api/sensors') data = { sensors: [] }
     else if (path === '/api/metrics') data = {}
     else if (path === '/api/dashboard') data = { bluetooth_switches: [] }
-    else if (path === '/api/bluetooth/discover') data = [candidate]
+    else if (path === '/api/bluetooth/scan/start') data = { active: true, scanning: true, devices: saved ? [] : [candidate] }
+    else if (path === '/api/bluetooth/scan/heartbeat') return route.fulfill({ status: 204 })
+    else if (path === '/api/bluetooth/scan/stream') return scanStreamResponse(route, saved ? [] : [candidate])
     else if (path === '/api/bluetooth/devices' && method === 'GET') data = saved ? [candidate] : []
     else if (path === '/api/bluetooth/devices' && method === 'POST') {
       saved = true
@@ -127,9 +140,10 @@ test('shows an explicit message when Bluetooth is unavailable', async ({ page })
   await page.route('**/api/**', route => {
     const path = new URL(route.request().url()).pathname
     if (path === '/api/dashboard/stream') return route.abort()
-    if (path === '/api/bluetooth/discover') {
+    if (path === '/api/bluetooth/scan/start') {
       return route.fulfill({ status: 503, json: { error: { code: 'bluetooth_unavailable' } } })
     }
+    if (path === '/api/bluetooth/scan/stream') return scanStreamResponse(route, [])
     const data = path === '/api/me' ? { username: 'admin', must_change_password: false }
       : path === '/api/gpios' || path === '/api/bluetooth/devices' ? []
         : {}
@@ -158,7 +172,9 @@ test('confirms a pairing code and displays headset battery', async ({ page }) =>
     let data
     if (path === '/api/me') data = { username: 'admin', must_change_password: false }
     else if (path === '/api/gpios') data = []
-    else if (path === '/api/bluetooth/discover') data = saved ? [] : [candidate]
+    else if (path === '/api/bluetooth/scan/start') data = { active: true, scanning: true, devices: saved ? [] : [candidate] }
+    else if (path === '/api/bluetooth/scan/heartbeat') return route.fulfill({ status: 204 })
+    else if (path === '/api/bluetooth/scan/stream') return scanStreamResponse(route, saved ? [] : [candidate])
     else if (path === '/api/bluetooth/devices' && method === 'GET') data = saved ? [candidate] : []
     else if (path === '/api/bluetooth/pairings' && method === 'POST') {
       data = { id: 'test-pairing', state: 'pairing', device: candidate, prompt: null }
@@ -195,8 +211,9 @@ test('confirms a pairing code and displays headset battery', async ({ page }) =>
   await expect(device).toContainText('电量：42%')
   await expect(device).toContainText('设备固件版本：1.4.12')
   await expect(device.getByRole('button', { name: '开启', exact: true })).toHaveCount(0)
+  await page.getByRole('button', { name: '停止扫描' }).click()
   await page.getByRole('button', { name: '扫描蓝牙设备' }).click()
-  await expect(page.getByText(/未发现尚未添加的设备/)).toBeVisible()
+  await expect(page.getByText('未发现尚未添加的设备，请确认设备可发现且距离足够近后重试。')).toBeVisible()
 })
 
 test('identifies a Midea air conditioner and reports unsupported BLE pairing', async ({ page }) => {
@@ -211,10 +228,12 @@ test('identifies a Midea air conditioner and reports unsupported BLE pairing', a
     if (path === '/api/dashboard/stream') return route.abort()
     if (path === '/api/me') data = { username: 'admin', must_change_password: false }
     else if (path === '/api/gpios') data = []
-    else if (path === '/api/bluetooth/discover') {
+    else if (path === '/api/bluetooth/scan/start') {
       scans++
-      data = [ac, unknown]
+      data = { active: true, scanning: true, devices: [ac, unknown] }
     }
+    else if (path === '/api/bluetooth/scan/heartbeat') return route.fulfill({ status: 204 })
+    else if (path === '/api/bluetooth/scan/stream') return scanStreamResponse(route, [ac, unknown])
     else if (path === '/api/bluetooth/devices' && request.method() === 'GET') data = saved ? [ac] : []
     else if (path === '/api/bluetooth/devices' && request.method() === 'POST') {
       saved = true
@@ -368,4 +387,112 @@ test('dashboard reads and controls Bluetooth switches without assuming unknown s
   await expect(row.getByRole('switch')).toHaveAttribute('aria-checked', 'false')
   await row.getByRole('switch').click()
   await expect(row.getByRole('switch')).toHaveAttribute('aria-checked', 'true')
+})
+
+test('adds a discovered device to the current tools from the topology detail dialog', async ({ page }) => {
+  const candidate = {
+    id: '112233445566', name: '美的蓝牙风扇', serial: '12345678FA0001',
+    address: 'test-address', mac: '112233445566', rssi: -52
+  }
+  let saved = false
+  let addedName = ''
+  await page.route('**/api/**', route => {
+    const request = route.request()
+    const path = new URL(request.url()).pathname
+    const method = request.method()
+    let data
+    if (path === '/api/dashboard/stream') return route.abort()
+    if (path === '/api/me') data = { username: 'admin', must_change_password: false }
+    else if (path === '/api/gpios') data = []
+    else if (path === '/api/bluetooth/devices' && method === 'GET') data = saved ? [{ ...candidate, name: '客厅风扇' }] : []
+    else if (path === '/api/bluetooth/devices' && method === 'POST') {
+      saved = true
+      addedName = request.postDataJSON().name
+      data = { device: candidate, power: false }
+    } else if (path === '/api/bluetooth/discover') data = saved ? [] : [candidate]
+    else data = {}
+    return route.fulfill({ json: { data } })
+  })
+
+  await page.goto('/')
+  await page.getByRole('button', { name: '蓝牙设备' }).click()
+  await page.getByRole('button', { name: '查看蓝牙拓扑' }).click()
+  const topology = page.locator('.bluetooth-topology')
+  await expect(topology).toBeVisible()
+  await topology.getByRole('button', { name: '查看 美的蓝牙风扇 的详情' }).click()
+  const details = page.getByRole('dialog')
+  await expect(details).toContainText('美的蓝牙风扇')
+  await expect(details.getByRole('button', { name: '验证并添加到当前工具' })).toBeVisible()
+  await details.getByLabel('设备名称').fill('客厅风扇')
+  await details.getByRole('button', { name: '验证并添加到当前工具' }).click()
+  await expect(details).not.toBeVisible()
+  expect(addedName).toBe('客厅风扇')
+  const device = page.locator('article').filter({ hasText: '客厅风扇' })
+  await expect(device).toBeVisible()
+  await expect(device).toContainText('已关闭')
+})
+
+test('discovers a Xiaomi battery, adds it and reports presence without power control', async ({ page }) => {
+  const candidate = {
+    id: 'xiaomi-C43A351CA2FC', name: '小米电池', serial: '001C', address: 'test-address',
+    mac: 'C43A351CA2FC', type: 'xiaomi_battery', transport: 'ble', rssi: -65,
+    device_profile: {
+      vendor: 'Xiaomi Inc.', product: '小米电池（电池供电信标）', category: '电池设备 / 在场信标',
+      protocol: 'Xiaomi Present 广播（厂商 ID 0x038F）', confidence: 'vendor_beacon',
+      summary: '按小米厂商广播识别的电池供电信标设备；仅广播在场状态，不提供可连接服务，因此无法远程开关机。',
+      sources: [{ label: 'Bluetooth SIG 分配的厂商 ID 列表（Xiaomi Inc. 0x038F）', url: 'https://www.bluetooth.com/specifications/assigned-numbers/' }]
+    }
+  }
+  const device = { ...candidate }
+  delete device.rssi
+  delete device.device_profile
+  let saved = false
+  await page.route('**/api/**', route => {
+    const request = route.request()
+    const path = new URL(request.url()).pathname
+    const method = request.method()
+    let data
+    if (path === '/api/dashboard/stream') return route.abort()
+    if (path === '/api/me') data = { username: 'admin', must_change_password: false }
+    else if (path === '/api/gpios') data = []
+    else if (path === '/api/bluetooth/devices' && method === 'GET') data = saved ? [device] : []
+    else if (path === '/api/bluetooth/devices' && method === 'POST') {
+      saved = true
+      data = { device, present: true }
+    } else if (path === '/api/bluetooth/scan/start') data = { active: true, scanning: true, devices: [candidate] }
+    else if (path === '/api/bluetooth/scan/heartbeat') return route.fulfill({ status: 204 })
+    else if (path === '/api/bluetooth/scan/stream') return scanStreamResponse(route, saved ? [] : [candidate])
+    else if (path === '/api/bluetooth/discover') data = [{ ...candidate, rssi: -65 }]
+    else if (path.endsWith('/status')) data = { present: true }
+    else data = {}
+    return route.fulfill({ json: { data } })
+  })
+
+  await page.goto('/')
+  await page.getByRole('button', { name: '蓝牙设备' }).click()
+  await page.getByRole('button', { name: '扫描蓝牙设备' }).click()
+  const result = page.locator('article').filter({ hasText: '小米电池' })
+  await expect(result).toContainText('小米电池（电池供电信标）')
+  await expect(result).toContainText('厂商广播识别（未验证设备真伪）')
+  await result.getByRole('button', { name: '添加', exact: true }).click()
+  const added = page.locator('article').filter({ hasText: '小米电池' })
+  await expect(added).toContainText('电池设备仅广播在场状态，不支持远程开关机')
+  await expect(added).toContainText('在场广播中')
+  await expect(added.getByRole('button', { name: '开启', exact: true })).toHaveCount(0)
+  await expect(added.getByRole('button', { name: '关闭', exact: true })).toHaveCount(0)
+  await added.getByRole('button', { name: '读取状态' }).click()
+  await expect(added).toContainText('在场广播中')
+  await page.getByRole('button', { name: '停止扫描' }).click()
+
+  await page.getByRole('button', { name: '查看蓝牙拓扑' }).click()
+  const topology = page.locator('.bluetooth-topology')
+  await expect(topology).toBeVisible()
+  await topology.getByRole('button', { name: '查看 小米电池 的详情' }).click()
+  const details = page.getByRole('dialog')
+  await expect(details).toContainText('在场状态')
+  await expect(details).toContainText('在场广播中')
+  await expect(details).toContainText('产品 ID')
+  await expect(details).toContainText('001C')
+  await expect(details).toContainText('小米电池（电池供电信标）')
+  await details.getByRole('button', { name: '关闭' }).click()
 })

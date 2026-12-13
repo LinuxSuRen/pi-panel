@@ -94,6 +94,14 @@ export function scanBluetoothDevices() {
   return request('/api/bluetooth/scan', { method: 'POST', body: {}, timeout: 90000 })
 }
 
+export function startBluetoothScan() {
+  return request('/api/bluetooth/scan/start', { method: 'POST', body: {} })
+}
+
+export function heartbeatBluetoothScan() {
+  return request('/api/bluetooth/scan/heartbeat', { method: 'POST', body: {}, timeout: 8000 })
+}
+
 export function discoverBluetoothDevices({ signal, includeAdded = false } = {}) {
   const query = includeAdded ? '?include_added=true' : ''
   return request(`/api/bluetooth/discover${query}`, { method: 'POST', body: {}, timeout: 90000, signal })
