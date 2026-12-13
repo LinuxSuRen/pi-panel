@@ -87,7 +87,7 @@ const topologyLayout = computed(() => {
 })
 
 const typeNames = {
-  midea_ac: '美的空调', headphones: '耳机', phone: '手机', computer: '电脑',
+  midea_ac: '美的空调', xiaomi_ble: '小米蓝牙设备', headphones: '耳机', phone: '手机', computer: '电脑',
   network: '网络设备', audio: '音频设备', peripheral: '外设', imaging: '影像设备',
   wearable: '穿戴设备', toy: '玩具', health: '健康设备', unknown: '未知类型'
 }
@@ -140,8 +140,17 @@ const deviceDetails = computed(() => {
   }
 
   for (const [key, value] of Object.entries(item)) {
-    if (key === 'last_status' || key === 'status_error' || key === 'status_pending' || key === 'device_profile') continue
+    if (key === 'last_status' || key === 'status_error' || key === 'status_pending' || key === 'device_profile' || key === 'mi_beacon') continue
     add(key, value)
+  }
+
+  const beacon = item.mi_beacon
+  if (beacon) {
+    add('beacon_product_id', beacon.product_id, 'MiBeacon 产品 ID')
+    add('beacon_version', beacon.version, 'MiBeacon 版本')
+    add('beacon_mesh', beacon.mesh ? '是（BLE Mesh 设备）' : '否', 'Mesh 支持')
+    add('beacon_frame_counter', beacon.frame_counter, 'MiBeacon 帧计数')
+    add('beacon_encrypted', beacon.encrypted ? '是' : '否', '数据加密')
   }
 
   const profile = item.device_profile
@@ -178,6 +187,8 @@ function formatDetailValue(key, value, item) {
   if (key === 'paired' || key === 'connected') return value ? '是' : '否'
   if (key === 'unsupported') return value ? '是' : '否'
   if (key === 'power') return value ? '已开启' : '已关闭'
+  if (key === 'beacon_product_id') return `0x${Number(value).toString(16).padStart(4, '0')}`
+  if (key === 'beacon_version') return `v${value}`
   if (typeof value === 'object') return JSON.stringify(value)
   return String(value)
 }

@@ -116,6 +116,11 @@ func (s *Server) beginBluetoothStatus(id string) uint64 {
 }
 
 func (s *Server) readBluetoothStatus(ctx context.Context, device bluetooth.Device) (any, *bool, error) {
+	if device.Type == "xiaomi_ble" {
+		// MiBeacon devices are identified by advertising; connection-level
+		// status (GATT/Mesh) is not available in this phase.
+		return map[string]any{"source": "advertising", "note": "MiBeacon 广播识别，暂无连接级状态"}, nil, nil
+	}
 	if device.Type != "" && device.Type != "midea_ac" {
 		classic, ok := s.cfg.Bluetooth.(bluetooth.ClassicController)
 		if !ok {
@@ -287,6 +292,16 @@ func (s *Server) handleBluetoothAdd(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 75*time.Second)
 	defer cancel()
+	if device.Type == "xiaomi_ble" {
+		// Xiaomi MiBeacon devices are identified via advertising; no classic
+		// pairing or GATT handshake is required to persist the identity.
+		if err := s.cfg.Store.AddBluetoothDevice(device); err != nil {
+			writeBluetoothError(w, err)
+			return
+		}
+		writeData(w, http.StatusOK, map[string]any{"device": device})
+		return
+	}
 	if device.Type == "midea_ac" {
 		verifier, ok := s.cfg.Bluetooth.(bluetooth.MideaVerifier)
 		if !ok {

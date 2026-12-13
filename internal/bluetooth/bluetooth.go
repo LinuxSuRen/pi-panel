@@ -36,6 +36,7 @@ type Candidate struct {
 	Paired        bool           `json:"paired,omitempty"`
 	Unsupported   bool           `json:"unsupported,omitempty"`
 	DeviceProfile *DeviceProfile `json:"device_profile,omitempty"`
+	MiBeacon      *MiBeaconFrame `json:"mi_beacon,omitempty"`
 }
 
 type ClassicStatus struct {
@@ -113,6 +114,17 @@ func Validate(d Device) error {
 		}
 		return nil
 	case "", "midea_ac":
+	case "xiaomi_ble":
+		// Xiaomi MiBeacon device: identified by its MAC, no Midea serial.
+		if len(d.MAC) != 12 || d.ID != "xiaomi-"+d.MAC || d.Address != d.MAC || d.Serial != "" {
+			return errors.New("小米蓝牙设备标识无效")
+		}
+		for _, c := range d.MAC {
+			if !(c >= '0' && c <= '9' || c >= 'A' && c <= 'F') {
+				return errors.New("蓝牙地址无效")
+			}
+		}
+		return nil
 	default:
 		return errors.New("不支持的蓝牙设备类型")
 	}
