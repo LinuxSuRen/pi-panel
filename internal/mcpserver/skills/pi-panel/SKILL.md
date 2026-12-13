@@ -10,8 +10,9 @@ controls real hardware; do not assume a device or operation exists.
 
 ## Switches
 
-- Start with `list_switches` to identify named GPIO switches and Bluetooth
-  switches. GPIO pins without aliases are not listed. Bluetooth `on: null`
+- Start with `list_switches` to identify named GPIO switches, Bluetooth
+  switches, and Mi Home BLE Mesh switches (`xiaomi_switches`, identified by
+  `did`; `controllable=false` means no mesh address yet). GPIO pins without aliases are not listed. Bluetooth `on: null`
   means unknown, and listed Bluetooth states are the last observed values.
 - Use `get_switch` with `name` or a BCM `pin` to read a GPIO switch. Use
   `set_switch` with the same identifier and `on` to control it. `on` reflects
@@ -44,3 +45,15 @@ returned `confirmation_path` relative to the panel URL and tell them to open
 it in a browser, log in, and confirm with the `pi` user's sudo password. Never
 ask for or pass the password through MCP. If verification fails or the request
 expires, a new tool call is needed.
+
+## Mi Home BLE Mesh switches
+
+- `list_switches` returns `xiaomi_switches[]`: `{id(did), name, model, mac, on,
+  controllable}`. `on` is the last state recorded by the panel (`null` when
+  unknown), not a live read.
+- Use `get_xiaomi_switch` with `id=<did>` for the recorded state, and
+  `set_xiaomi_switch` with `id` + `on` to toggle.
+- Commands are sent through the local BlueZ Mesh network. Typical errors:
+  `小米蓝牙开关不可用` (no Mesh controller), `该设备缺少 Mesh 地址`
+  (`controllable=false`). yutai plugs currently ignore standard Generic OnOff;
+  GATT direct control is being added.

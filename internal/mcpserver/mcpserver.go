@@ -161,6 +161,9 @@ type Config struct {
 	StartedAt         time.Time
 	RequestPower      func(action string) (string, error)
 	BluetoothSwitches func() []BluetoothSwitch
+	XiaomiSwitches    func() []XiaomiSwitch
+	XiaomiStatus      func(string) (bool, error)
+	XiaomiSet         func(string, bool) (bool, error)
 	BluetoothStatus   func(context.Context, string) (bool, error)
 	BluetoothSet      func(context.Context, string, bool) (bool, error)
 }
@@ -262,6 +265,15 @@ func (s *Server) registerTools() {
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
 	}, s.getBluetoothSwitch)
 	mcp.AddTool(s.server, &mcp.Tool{
+		Name: "get_xiaomi_switch", Title: "读取小米蓝牙开关",
+		Description: "按 list_switches 返回的 xiaomi_switches 中的 DID 读取小米蓝牙开关/插座上次记录的状态。",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
+	}, s.getXiaomiSwitch)
+	mcp.AddTool(s.server, &mcp.Tool{
+		Name: "set_xiaomi_switch", Title: "控制小米蓝牙开关",
+		Description: "按 DID 打开或关闭小米蓝牙开关/插座（经 BlueZ Mesh 网络下发）。",
+	}, s.setXiaomiSwitch)
+	mcp.AddTool(s.server, &mcp.Tool{
 		Name: "set_bluetooth_switch", Title: "控制蓝牙开关",
 		Description: "按设备 ID 打开或关闭蓝牙开关；空调可能影响无法读取的高级设置。",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false},
@@ -334,6 +346,31 @@ type switchInfo struct {
 type switchList struct {
 	Switches          []switchInfo      `json:"switches"`
 	BluetoothSwitches []BluetoothSwitch `json:"bluetooth_switches"`
+	XiaomiSwitches    []XiaomiSwitch    `json:"xiaomi_switches"`
+}
+
+// XiaomiSwitch is a Mi Home BLE Mesh switch/plug controlled through pi-panel.
+type XiaomiSwitch struct {
+	ID           string `json:"id"`
+	Name         string `json:"name"`
+	Model        string `json:"model"`
+	MAC          string `json:"mac,omitempty"`
+	On           *bool  `json:"on" jsonschema:"上次记录的开关状态，null 表示未知"`
+	Controllable bool   `json:"controllable"`
+}
+
+type xiaomiSwitchRef struct {
+	ID string `json:"id" jsonschema:"小米设备 DID"`
+}
+
+type xiaomiSwitchInput struct {
+	ID string `json:"id" jsonschema:"小米设备 DID"`
+	On bool   `json:"on" jsonschema:"true 打开，false 关闭"`
+}
+
+type xiaomiSwitchResult struct {
+	ID string `json:"id"`
+	On bool   `json:"on"`
 }
 
 type BluetoothSwitch struct {
@@ -452,7 +489,7 @@ func (s *Server) getSystemTime(_ context.Context, _ *mcp.CallToolRequest, _ stru
 }
 
 func (s *Server) listSwitches(_ context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, switchList, error) {
-	out := switchList{Switches: make([]switchInfo, 0), BluetoothSwitches: []BluetoothSwitch{}}
+	out := switchList{Switches: make([]switchInfo, 0), BluetoothSwitches: []BluetoothSwitch{}, XiaomiSwitches: []XiaomiSwitch{}}
 	for _, pin := range board.Pins() {
 		info := s.switchInfo(pin.BCM)
 		// 只返回带别名的开关：未命名的裸引脚对调用方没有可引用的名称，
@@ -461,6 +498,9 @@ func (s *Server) listSwitches(_ context.Context, _ *mcp.CallToolRequest, _ struc
 			continue
 		}
 		out.Switches = append(out.Switches, info)
+	}
+	if s.cfg.XiaomiSwitches != nil {
+		out.XiaomiSwitches = append(out.XiaomiSwitches, s.cfg.XiaomiSwitches()...)
 	}
 	if s.cfg.BluetoothSwitches != nil {
 		for _, device := range s.cfg.BluetoothSwitches() {
@@ -471,6 +511,22 @@ func (s *Server) listSwitches(_ context.Context, _ *mcp.CallToolRequest, _ struc
 		}
 	}
 	return nil, out, nil
+}
+
+func (s *Server) getXiaomiSwitch(_ context.Context, _ *mcp.CallToolRequest, input xiaomiSwitchRef) (*mcp.CallToolResult, xiaomiSwitchResult, error) {
+	if s.cfg.XiaomiStatus == nil {
+		return nil, xiaomiSwitchResult{}, errors.New("小米蓝牙开关不可用")
+	}
+	on, err := s.cfg.XiaomiStatus(input.ID)
+	return nil, xiaomiSwitchResult{ID: input.ID, On: on}, err
+}
+
+func (s *Server) setXiaomiSwitch(_ context.Context, _ *mcp.CallToolRequest, input xiaomiSwitchInput) (*mcp.CallToolResult, xiaomiSwitchResult, error) {
+	if s.cfg.XiaomiSet == nil {
+		return nil, xiaomiSwitchResult{}, errors.New("小米蓝牙开关不可用")
+	}
+	on, err := s.cfg.XiaomiSet(input.ID, input.On)
+	return nil, xiaomiSwitchResult{ID: input.ID, On: on}, err
 }
 
 func (s *Server) getBluetoothSwitch(ctx context.Context, _ *mcp.CallToolRequest, input bluetoothSwitchRef) (*mcp.CallToolResult, bluetoothSwitchResult, error) {

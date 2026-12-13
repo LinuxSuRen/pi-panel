@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"github.com/LinuxSuRen/pi-panel/internal/mcpserver"
 	"log/slog"
 	"net/http"
 	"os"
@@ -490,4 +491,71 @@ func writeXiaomiError(w http.ResponseWriter, err error) {
 		slog.Error("[xiaomi][控制] 操作失败", "error", err)
 		writeError(w, http.StatusBadGateway, "xiaomi_failed")
 	}
+}
+
+// xiaomiSwitches exposes Mi Home BLE Mesh switches to the MCP layer.
+func (s *Server) xiaomiSwitches() []mcpserver.XiaomiSwitch {
+	state := s.cfg.Store.Xiaomi()
+	out := make([]mcpserver.XiaomiSwitch, 0, len(state.Devices))
+	for _, device := range state.Devices {
+		out = append(out, mcpserver.XiaomiSwitch{
+			ID:           device.DID,
+			Name:         device.Name,
+			Model:        device.Model,
+			MAC:          device.MAC,
+			On:           device.On,
+			Controllable: device.HasUnicast && device.Unicast != 0,
+		})
+	}
+	return out
+}
+
+// readXiaomiSwitch returns the last known state of a Mi Home switch.
+func (s *Server) readXiaomiSwitch(did string) (bool, error) {
+	state := s.cfg.Store.Xiaomi()
+	for _, device := range state.Devices {
+		if device.DID == did {
+			if device.On == nil {
+				return false, errors.New("小米设备状态未知，请先在面板控制一次")
+			}
+			return *device.On, nil
+		}
+	}
+	return false, store.ErrXiaomiMissing
+}
+
+// controlXiaomiSwitch sends an OnOff command through the BlueZ Mesh network.
+func (s *Server) controlXiaomiSwitch(did string, on bool) (bool, error) {
+	state := s.cfg.Store.Xiaomi()
+	if state.Keys == nil {
+		return false, errXiaomiNotLoggedIn
+	}
+	var device *store.XiaomiDevice
+	for i := range state.Devices {
+		if state.Devices[i].DID == did {
+			device = &state.Devices[i]
+			break
+		}
+	}
+	if device == nil {
+		return false, store.ErrXiaomiMissing
+	}
+	if !device.HasUnicast || device.Unicast == 0 {
+		return false, errXiaomiUnicastMissing
+	}
+	if err := s.ensureXiaomiMesh(); err != nil {
+		return false, err
+	}
+	mesh := s.xiaomiMeshInstance()
+	if mesh == nil {
+		return false, errMeshUnavailable
+	}
+	if err := mesh.SetOnOff(device.Unicast, on); err != nil {
+		slog.Warn("[xiaomi][控制] 发送开关指令失败", "device", device.DID, "unicast", device.Unicast, "error", err)
+		return false, fmt.Errorf("%w: %v", errMeshControlFailed, err)
+	}
+	if _, err := s.cfg.Store.SetXiaomiDevicePower(device.DID, on); err != nil {
+		return false, err
+	}
+	return on, nil
 }

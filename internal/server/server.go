@@ -199,6 +199,9 @@ func New(cfg Config) (*Server, error) {
 			BluetoothSwitches: s.bluetoothSwitches,
 			BluetoothStatus:   s.readBluetoothSwitch,
 			BluetoothSet:      s.setBluetoothSwitch,
+			XiaomiSwitches:    s.xiaomiSwitches,
+			XiaomiStatus:      s.readXiaomiSwitch,
+			XiaomiSet:         s.controlXiaomiSwitch,
 		})
 		if err != nil {
 			return nil, fmt.Errorf("create mcp server: %w", err)
