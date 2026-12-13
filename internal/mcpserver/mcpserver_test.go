@@ -183,7 +183,7 @@ func TestToolContracts(t *testing.T) {
 			}
 			p := got.Preflight
 			if p.Type != "entity-list" || p.ListTool != "list_switches" || p.ArgField != "name" ||
-				p.NameField != "name" || strings.Join(p.AliasFields, ",") != "alias" ||
+				p.NameField != "alias" || len(p.AliasFields) != 0 ||
 				p.OnAmbiguous != "clarify" || p.OnMiss != "reject" || !p.FanOut {
 				t.Fatalf("set_switch preflight = %+v", p)
 			}
@@ -539,5 +539,30 @@ func TestSystemTimeTool(t *testing.T) {
 	name, _ := time.Now().Zone()
 	if got.TimeZone != name || got.UTCOffsetSeconds != offset {
 		t.Fatalf("system time zone = %+v, want %s and %d", got, name, offset)
+	}
+}
+
+// TestListSwitchesEntriesCarryContractNameField 保证契约声明与实际列表数据一致：
+// 每个开关条目必须包含契约 nameField 指定的字段，否则客户端实体收集会全部落空。
+func TestListSwitchesEntriesCarryContractNameField(t *testing.T) {
+	panel := newTestPanel(t)
+	if err := panel.store.SetAlias(2, "卧室摄像头"); err != nil {
+		t.Fatal(err)
+	}
+	if err := panel.store.SetAlias(4, "客厅摄像头"); err != nil {
+		t.Fatal(err)
+	}
+	type listResult struct {
+		Switches []map[string]any `json:"switches"`
+	}
+	payload := callTool[listResult](t, panel.client, "list_switches", map[string]any{})
+	if len(payload.Switches) == 0 {
+		t.Fatal("list result has no switches")
+	}
+	for _, item := range payload.Switches {
+		alias, _ := item["alias"].(string)
+		if strings.TrimSpace(alias) == "" {
+			t.Fatalf("switch entry missing alias (contract nameField): %v", item)
+		}
 	}
 }

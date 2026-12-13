@@ -75,11 +75,13 @@ func switchContract() toolContract {
 	return toolContract{
 		Version: 1,
 		Preflight: &contractPreflight{
-			Type:        "entity-list",
-			ListTool:    "list_switches",
-			ArgField:    "name",
-			NameField:   "name",
-			AliasFields: []string{"alias"},
+			Type:     "entity-list",
+			ListTool: "list_switches",
+			ArgField: "name",
+			// list_switches 的开关条目没有 name 字段；alias 就是
+			// set_switch/get_switch 的 name 参数取值（规范名）。
+			NameField:   "alias",
+			AliasFields: nil,
 			OnAmbiguous: "clarify",
 			OnMiss:      "reject",
 			FanOut:      true,
