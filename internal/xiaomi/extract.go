@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math"
 	"net/http"
 	"strconv"
@@ -132,6 +133,11 @@ func decodeDeviceRows(raw json.RawMessage) ([]deviceRow, error) {
 }
 
 func (c *CloudClient) queryMeshDevices(ctx context.Context, client *http.Client, creds credentials, rows []deviceRow) []MeshDevice {
+	slog.Info("[xiaomi] 云端设备列表", "count", len(rows))
+	for _, row := range rows {
+		slog.Info("[xiaomi] 设备行", "did", row.DID, "name", row.Name, "model", row.Model,
+			"pid", row.PID, "urn", row.URN, "has_ip", row.LocalIP != "", "looks_mesh", row.looksLikeMesh())
+	}
 	candidates := make([]deviceRow, 0, len(rows))
 	for _, row := range rows {
 		if row.DID == "" {
@@ -180,6 +186,7 @@ func (c *CloudClient) queryMeshDevices(ctx context.Context, client *http.Client,
 	for i, row := range candidates {
 		detail := details[i]
 		if !row.isMesh(detail) {
+			slog.Info("[xiaomi] 跳过非 Mesh 设备", "did", row.DID, "model", row.Model)
 			continue
 		}
 		device := MeshDevice{
@@ -193,6 +200,12 @@ func (c *CloudClient) queryMeshDevices(ctx context.Context, client *http.Client,
 		}
 		device.Room = row.Room
 		device.Unicast, device.HasUnicast = meshUnicast(detail, row)
+		detailKeys := make([]string, 0, len(detail))
+		for k := range detail {
+			detailKeys = append(detailKeys, k)
+		}
+		slog.Info("[xiaomi] query_dev", "did", row.DID, "model", row.Model,
+			"has_unicast", device.HasUnicast, "unicast", device.Unicast, "detail_keys", detailKeys)
 		if device.Name == "" {
 			if device.HasUnicast {
 				device.Name = fmt.Sprintf("Mesh 0x%04X", device.Unicast)
