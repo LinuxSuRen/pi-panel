@@ -14,10 +14,16 @@ controls real hardware; do not assume a device or operation exists.
   switches, and Mi Home BLE Mesh switches (`xiaomi_switches`, identified by
   `did`; `controllable=false` means no mesh address yet). GPIO pins without aliases are not listed. Bluetooth `on: null`
   means unknown, and listed Bluetooth states are the last observed values.
-- Use `get_switch` with `name` or a BCM `pin` to read a GPIO switch. Use
-  `set_switch` with the same identifier and `on` to control it. `on` reflects
-  the device's configured polarity; `level` is the physical GPIO level.
-  Setting a switch cancels its existing temporary-off timer.
+- Match the user's words against the identifier field of each group before
+  concluding a device is missing: `switches[]` (GPIO) uses `alias` and has
+  no `name` field; `bluetooth_switches[]` uses `id` (its `name` is a display
+  label); `xiaomi_switches[]` uses `id` (`did`; `name` is a display label).
+  A GPIO switch is found only through its `alias`, never by looking for a
+  `name` field in `switches[]`.
+- Use `get_switch` with the GPIO `alias` as the `name` value (or a BCM `pin`)
+  to read a GPIO switch. Use `set_switch` with the same identifier and `on` to
+  control it. `on` reflects the device's configured polarity; `level` is the
+  physical GPIO level. Setting a switch cancels its existing temporary-off timer.
 - Use `set_switch_temporary` to turn a GPIO switch on for `minutes` (1–1440,
   default 10). Another temporary request replaces the existing timer.
 - Use the device `id` from `bluetooth_switches` with `get_bluetooth_switch`

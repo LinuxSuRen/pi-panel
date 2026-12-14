@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/LinuxSuRen/pi-panel/internal/gpio"
@@ -104,6 +105,23 @@ func assertInvalidParams(t *testing.T, err error) {
 	var rpcErr *jsonrpc.Error
 	if !errors.As(err, &rpcErr) || rpcErr.Code != jsonrpc.CodeInvalidParams {
 		t.Fatalf("error = %v, want invalid params", err)
+	}
+}
+
+// TestSkillDocumentsSwitchIdentifierFields 防止 Skill 再次漏掉 GPIO alias 字段，
+// 导致模型在 switches[] 里找不存在的 name 字段而误报设备不存在。
+func TestSkillDocumentsSwitchIdentifierFields(t *testing.T) {
+	for _, want := range []string{
+		"`switches[]` (GPIO) uses `alias`",
+		"no `name` field",
+		"`bluetooth_switches[]` uses `id`",
+		"`xiaomi_switches[]` uses `id`",
+		"A GPIO switch is found only through its `alias`",
+		"with the GPIO `alias` as the `name` value",
+	} {
+		if !strings.Contains(skillContent, want) {
+			t.Errorf("SKILL.md missing switch identifier guidance %q", want)
+		}
 	}
 }
 
