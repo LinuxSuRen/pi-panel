@@ -53,21 +53,18 @@ const (
 // GATTClient 复用同一个蓝牙适配器执行直连控制，本身不持有连接。
 type GATTClient struct {
 	adapter   *ble.Adapter
-	adapterID string // nil 适配器时自己创建，用于定位 BlueZ 对象路径
+	adapterID string // 创建适配器时记录，用于定位 BlueZ 对象路径
 }
 
 // gattSessions 串行化同一进程内的直连会话：一个适配器同时只服务一台插座。
 var gattSessions sync.Mutex
 
-// OpenGATTMesh 返回一个使用给定适配器的 GATT 直连客户端。
-// 传 nil 时新建一个独立适配器（默认 hci0，可用 PI_PANEL_GATT_ADAPTER 覆盖），
-// 避免与 internal/bluetooth 共用 DefaultAdapter 的可变状态。
-func OpenGATTMesh(adapter *ble.Adapter) (*GATTClient, error) {
-	client := &GATTClient{adapter: adapter}
-	if adapter == nil {
-		client.adapterID = gattAdapterID()
-		client.adapter = ble.NewAdapter(client.adapterID)
-	}
+// OpenGATTMesh 新建一个使用独立适配器的 GATT 直连客户端。
+// 适配器默认 hci0，可用 PI_PANEL_GATT_ADAPTER 覆盖；独立适配器避免与
+// internal/bluetooth 共用 DefaultAdapter 的可变状态。
+func OpenGATTMesh() (*GATTClient, error) {
+	client := &GATTClient{adapterID: gattAdapterID()}
+	client.adapter = ble.NewAdapter(client.adapterID)
 	if client.adapter == nil {
 		return nil, fmt.Errorf("%w: 没有可用的蓝牙适配器", ErrGATTUnsupported)
 	}

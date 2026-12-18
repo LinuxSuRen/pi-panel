@@ -8,8 +8,6 @@
 package bluetooth
 
 import (
-	ble "tinygo.org/x/bluetooth"
-
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
@@ -224,17 +222,27 @@ func reversedMAC(b []byte) string {
 	return strings.ToUpper(hex.EncodeToString(out))
 }
 
+// serviceData is one BLE service-data element reduced to the parts the
+// MiBeacon parser needs. Keeping this type free of any BLE stack type lets the
+// parser compile on platforms without a BLE backend, such as CGO-disabled
+// darwin release builds.
+type serviceData struct {
+	uuid uint16
+	data []byte
+}
+
 // miBeaconFromAdvertisement extracts and parses MiBeacon service data from the
 // service-data elements of a scanned advertisement.
-func miBeaconFromAdvertisement(elements []ble.ServiceDataElement) (*MiBeaconFrame, bool) {
+func miBeaconFromAdvertisement(elements []serviceData) (*MiBeaconFrame, bool) {
 	for _, el := range elements {
-		if el.UUID.Is16Bit() && el.UUID.Get16Bit() == MiBeaconServiceUUID {
-			frame, err := ParseMiBeacon(el.Data)
-			if err != nil {
-				continue
-			}
-			return frame, true
+		if el.uuid != MiBeaconServiceUUID {
+			continue
 		}
+		frame, err := ParseMiBeacon(el.data)
+		if err != nil {
+			continue
+		}
+		return frame, true
 	}
 	return nil, false
 }

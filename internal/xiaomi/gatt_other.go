@@ -8,15 +8,13 @@ package xiaomi
 import (
 	"context"
 	"fmt"
-
-	ble "tinygo.org/x/bluetooth"
 )
 
 // GATTClient 是非 Linux 平台上的占位类型。
 type GATTClient struct{}
 
 // OpenGATTMesh 在非 Linux 平台始终返回 ErrGATTUnsupported。
-func OpenGATTMesh(_ *ble.Adapter) (*GATTClient, error) {
+func OpenGATTMesh() (*GATTClient, error) {
 	return nil, fmt.Errorf("%w: 仅支持 Linux/BlueZ", ErrGATTUnsupported)
 }
 

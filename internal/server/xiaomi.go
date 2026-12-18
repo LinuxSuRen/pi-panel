@@ -76,8 +76,8 @@ type XiaomiGATT interface {
 	SetPower(ctx context.Context, mac string, ltmk []byte, siid, piid int, on bool) error
 }
 
-// openXiaomiGATT 是变量，测试可替换为假实现；nil 适配器表示使用默认 hci0。
-var openXiaomiGATT = func() (XiaomiGATT, error) { return xiaomi.OpenGATTMesh(nil) }
+// openXiaomiGATT 是变量，测试可替换为假实现；默认使用独立的 hci0 适配器。
+var openXiaomiGATT = func() (XiaomiGATT, error) { return xiaomi.OpenGATTMesh() }
 
 const (
 	// xiaomiGATTSwitchSIID / PIID 是米家 Switch 服务的开关属性（云 model 中

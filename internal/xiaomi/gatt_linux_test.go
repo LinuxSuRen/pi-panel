@@ -33,7 +33,7 @@ func TestNormalizeGATTMAC(t *testing.T) {
 }
 
 func TestOpenGATTMeshDoesNotTouchHardware(t *testing.T) {
-	client, err := OpenGATTMesh(nil)
+	client, err := OpenGATTMesh()
 	if err != nil {
 		t.Fatalf("OpenGATTMesh: %v", err)
 	}
@@ -81,7 +81,7 @@ func TestGATTSetPowerIntegration(t *testing.T) {
 	// force=1 时写入与当前状态相同的值，验证 SET 路径但不改变继电器状态。
 	force := os.Getenv("PI_PANEL_GATT_FORCE") == "1"
 
-	client, err := OpenGATTMesh(nil)
+	client, err := OpenGATTMesh()
 	if err != nil {
 		t.Fatalf("OpenGATTMesh: %v", err)
 	}
