@@ -3,7 +3,7 @@ module github.com/LinuxSuRen/pi-panel
 go 1.26.0
 
 require (
-	github.com/godbus/dbus/v5 v5.1.0
+	github.com/godbus/dbus/v5 v5.2.4
 	github.com/modelcontextprotocol/go-sdk v1.9.0
 	github.com/pion/dtls/v3 v3.1.4
 	github.com/spf13/cobra v1.10.2
