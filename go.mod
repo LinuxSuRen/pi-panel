@@ -8,8 +8,8 @@ require (
 	github.com/pion/dtls/v3 v3.1.4
 	github.com/spf13/cobra v1.10.2
 	github.com/warthog618/go-gpiocdev v0.10.0
-	golang.org/x/crypto v0.59.0
-	golang.org/x/sys v0.50.0
+	golang.org/x/crypto v0.61.0
+	golang.org/x/sys v0.51.0
 	gopkg.in/yaml.v3 v3.0.1
 	tinygo.org/x/bluetooth v0.17.0
 )
