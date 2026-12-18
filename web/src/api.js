@@ -159,6 +159,10 @@ export function listXiaomiDevices() {
   return request('/api/xiaomi/devices')
 }
 
+export function refreshXiaomiDevices() {
+  return request('/api/xiaomi/devices/refresh', { method: 'POST', body: {}, timeout: 60000 })
+}
+
 export function setXiaomiPower(id, power) {
   return request(`/api/xiaomi/devices/${encodeURIComponent(id)}/power`, {
     method: 'PUT', body: { power }, timeout: 60000

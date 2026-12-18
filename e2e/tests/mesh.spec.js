@@ -22,7 +22,7 @@ const meshStatus = {
   setup: { state: 'idle' }
 }
 
-async function mockPanel(page, { devices = [], powerError = null, hostStatus = meshStatus } = {}) {
+async function mockPanel(page, { devices = [], powerError = null, hostStatus = meshStatus, refreshed = null } = {}) {
   await page.route('**/api/**', route => {
     const path = new URL(route.request().url()).pathname
     const method = route.request().method()
@@ -33,6 +33,9 @@ async function mockPanel(page, { devices = [], powerError = null, hostStatus = m
     else if (path === '/api/xiaomi/devices') data = devices
     else if (path === '/api/xiaomi/status') data = { devices_count: devices.length, keys_imported: devices.length > 0 }
     else if (path === '/api/bluetooth/mesh/status') data = hostStatus
+    else if (path === '/api/xiaomi/devices/refresh' && method === 'POST') {
+      data = refreshed || { devices, unanswered: [] }
+    }
     else if (path.endsWith('/power') && method === 'PUT') {
       if (powerError) {
         return route.fulfill({ status: 503, json: { error: { code: powerError } } })
@@ -104,4 +107,36 @@ test('keeps the Mesh dialog closed when the host is healthy and only control fai
   await plug.getByRole('switch').click()
   await expect(page.getByRole('dialog')).toHaveCount(0)
   await expect(page.getByText('本机 Mesh 服务正常')).toBeVisible()
+})
+
+test('reads the real device state from the mesh network on page load', async ({ page }) => {
+  const devices = [
+    { did: 'plug-1', name: '客厅插座', model: 'mijia.plug', has_unicast: true, unicast: 256, on: null }
+  ]
+  await mockPanel(page, {
+    devices,
+    refreshed: {
+      devices: [{ ...devices[0], on: true }],
+      unanswered: []
+    }
+  })
+  await openXiaomi(page)
+
+  const plug = page.locator('article').filter({ hasText: '客厅插座' })
+  await expect(plug).toContainText('已开启')
+  await expect(page.getByRole('button', { name: '读取设备状态' })).toBeEnabled()
+})
+
+test('marks devices that did not report their state', async ({ page }) => {
+  const devices = [
+    { did: 'plug-1', name: '客厅插座', model: 'mijia.plug', has_unicast: true, unicast: 256, on: false }
+  ]
+  await mockPanel(page, {
+    devices,
+    refreshed: { devices, unanswered: ['plug-1'] }
+  })
+  await openXiaomi(page)
+
+  const plug = page.locator('article').filter({ hasText: '客厅插座' })
+  await expect(plug).toContainText('状态未确认：设备未回报')
 })

@@ -68,8 +68,21 @@ type XiaomiLogin interface {
 type MeshController interface {
 	ImportNetwork(netKey, appKey []byte, ivIndex uint32, unicast uint16) error
 	SetOnOff(dst uint16, on bool) error
+	// RequestStatus asks one device for its current Generic OnOff state.
+	RequestStatus(dst uint16) error
+	// OnStatus registers the callback that receives device state reports
+	// (Generic OnOff Status) from the mesh daemon.
+	OnStatus(func(unicast uint16, on bool))
 	Close() error
 }
+
+var (
+	// xiaomiMeshConfirmTimeout 是等待设备回报 OnOff Status 的上限。Mesh 往返通常
+	// 在 1 秒内完成，这里留出中继与重传的余量。
+	xiaomiMeshConfirmTimeout = 3 * time.Second
+	// xiaomiMeshRefreshWindow 是一次手工刷新最多等待设备回报的时长。
+	xiaomiMeshRefreshWindow = 4 * time.Second
+)
 
 // XiaomiGATT 通过 MIoT BLE v2 直连（FE95 服务 + 安全芯片登录）控制一台设备。
 // 这条路径不需要 Mesh 网络密钥，也不需要网关，是插座类设备的首选通道。
@@ -295,51 +308,221 @@ func (s *Server) handleXiaomiPower(w http.ResponseWriter, r *http.Request) {
 	power := *req.Power
 	ctx := r.Context()
 
-	if err := s.controlXiaomiDevice(ctx, device, power); err != nil {
+	confirmed, err := s.controlXiaomiDevice(ctx, device, power)
+	if err != nil {
 		writeXiaomiError(w, err)
 		return
 	}
 
-	updated, err := s.cfg.Store.SetXiaomiDevicePower(device.DID, power)
-	if err != nil {
-		slog.Error("[xiaomi][控制] 保存设备状态失败", "device", device.DID, "error", err)
-		writeError(w, http.StatusInternalServerError, "internal")
+	updated, ok := s.xiaomiDevice(device.DID)
+	if !ok {
+		writeXiaomiError(w, store.ErrXiaomiMissing)
 		return
 	}
-	writeData(w, http.StatusOK, map[string]any{"device": publicXiaomiDevice(updated), "power": power})
+	reported := power
+	if updated.On != nil {
+		reported = *updated.On
+	}
+	writeData(w, http.StatusOK, map[string]any{
+		"device":    publicXiaomiDevice(updated),
+		"power":     reported,
+		"confirmed": confirmed,
+	})
 }
 
-// controlXiaomiDevice applies a power state: GATT direct connection first for
-// plug-type devices (GATT reports the actual attribute), Mesh broadcast as a
-// fallback. Shared by the HTTP handler and the MCP tool path.
-func (s *Server) controlXiaomiDevice(ctx context.Context, device *store.XiaomiDevice, power bool) error {
+// controlXiaomiDevice applies a power state and reports whether the device
+// confirmed it.
+//
+// GATT direct connections read the attribute back, so they are always
+// confirmed. Mesh is acknowledged at the access layer: the device answers with
+// a Generic OnOff Status, and only that report is treated as truth. When the
+// device stays silent the command is still considered delivered (the panel
+// keeps working with devices that are slow to report), but the caller gets
+// confirmed=false and the stored state is the requested one instead of a
+// device report.
+func (s *Server) controlXiaomiDevice(ctx context.Context, device *store.XiaomiDevice, power bool) (bool, error) {
 	var gattErr error
 	if shouldUseXiaomiGATT(device) && s.cfg.GPIO.Name() != "mock" {
 		if err := s.setXiaomiPowerViaGATT(ctx, device, power); err != nil {
 			gattErr = err
 			slog.Warn("[xiaomi][控制] GATT 直连失败，回退蓝牙 Mesh", "device", device.DID, "error", err)
 		} else {
-			return nil
+			return true, s.saveXiaomiPower(device.DID, power)
 		}
 	}
 	if !device.HasUnicast || device.Unicast == 0 {
-		return errXiaomiUnicastMissing
+		return false, errXiaomiUnicastMissing
 	}
 	if err := s.ensureXiaomiMesh(); err != nil {
-		return err
+		return false, err
 	}
 	mesh := s.xiaomiMeshInstance()
 	if mesh == nil {
-		return errMeshUnavailable
+		return false, errMeshUnavailable
 	}
+	wait := s.expectXiaomiStatus(device.Unicast)
+	defer s.forgetXiaomiStatus(device.Unicast)
 	if err := mesh.SetOnOff(device.Unicast, power); err != nil {
 		slog.Warn("[xiaomi][控制] 发送开关指令失败", "device", device.DID, "unicast", device.Unicast, "error", err)
 		if gattErr != nil {
 			err = errors.Join(err, gattErr)
 		}
-		return fmt.Errorf("%w: %v", errMeshControlFailed, err)
+		return false, fmt.Errorf("%w: %v", errMeshControlFailed, err)
+	}
+	select {
+	case <-wait:
+		// 设备回报已由 onXiaomiMeshStatus 写进存储，直接返回真实状态。
+		return true, nil
+	case <-time.After(xiaomiMeshConfirmTimeout):
+		slog.Warn("[xiaomi][控制] 设备未回报开关状态，按请求值保存", "device", device.DID, "unicast", device.Unicast)
+		return false, s.saveXiaomiPower(device.DID, power)
+	case <-ctx.Done():
+		return false, ctx.Err()
+	}
+}
+
+func (s *Server) saveXiaomiPower(did string, on bool) error {
+	if _, err := s.cfg.Store.SetXiaomiDevicePower(did, on); err != nil {
+		slog.Error("[xiaomi][控制] 保存设备状态失败", "device", did, "error", err)
+		return errors.New("保存设备状态失败")
 	}
 	return nil
+}
+
+func (s *Server) xiaomiDevice(did string) (store.XiaomiDevice, bool) {
+	for _, device := range s.cfg.Store.Xiaomi().Devices {
+		if device.DID == did {
+			return device, true
+		}
+	}
+	return store.XiaomiDevice{}, false
+}
+
+func (s *Server) expectXiaomiStatus(unicast uint16) <-chan bool {
+	channel := make(chan bool, 1)
+	s.xiaomiStatusMu.Lock()
+	if s.xiaomiStatusWaiters == nil {
+		s.xiaomiStatusWaiters = make(map[uint16]chan bool)
+	}
+	s.xiaomiStatusWaiters[unicast] = channel
+	s.xiaomiStatusMu.Unlock()
+	return channel
+}
+
+func (s *Server) forgetXiaomiStatus(unicast uint16) {
+	s.xiaomiStatusMu.Lock()
+	delete(s.xiaomiStatusWaiters, unicast)
+	s.xiaomiStatusMu.Unlock()
+}
+
+// onXiaomiMeshStatus persists every device report and wakes the control request
+// that is waiting for it.
+func (s *Server) onXiaomiMeshStatus(unicast uint16, on bool) {
+	s.xiaomiStatusMu.Lock()
+	if channel, ok := s.xiaomiStatusWaiters[unicast]; ok {
+		select {
+		case channel <- on:
+		default:
+		}
+	}
+	if s.xiaomiRefreshSeen != nil {
+		s.xiaomiRefreshSeen[unicast] = true
+	}
+	s.xiaomiStatusMu.Unlock()
+
+	device, ok := s.xiaomiDeviceByUnicast(unicast)
+	if !ok {
+		return
+	}
+	if _, err := s.cfg.Store.SetXiaomiDevicePower(device.DID, on); err != nil {
+		slog.Warn("[xiaomi][Mesh] 保存设备回报状态失败", "device", device.DID, "error", err)
+		return
+	}
+	slog.Debug("[xiaomi][Mesh] 收到设备状态回报", "device", device.DID, "unicast", unicast, "on", on)
+}
+
+func (s *Server) xiaomiDeviceByUnicast(unicast uint16) (store.XiaomiDevice, bool) {
+	for _, device := range s.cfg.Store.Xiaomi().Devices {
+		if device.HasUnicast && device.Unicast == unicast {
+			return device, true
+		}
+	}
+	return store.XiaomiDevice{}, false
+}
+
+// handleXiaomiRefresh asks every controllable device for its current state.
+// Reports arrive asynchronously; the handler waits a bounded window and then
+// returns what was confirmed plus the devices that stayed silent.
+func (s *Server) handleXiaomiRefresh(w http.ResponseWriter, r *http.Request) {
+	state := s.cfg.Store.Xiaomi()
+	if state.Keys == nil {
+		writeError(w, http.StatusConflict, "xiaomi_not_logged_in")
+		return
+	}
+	if err := s.ensureXiaomiMesh(); err != nil {
+		writeXiaomiError(w, err)
+		return
+	}
+	mesh := s.xiaomiMeshInstance()
+	if mesh == nil {
+		writeError(w, http.StatusServiceUnavailable, "mesh_unavailable")
+		return
+	}
+
+	deviceList := make([]store.XiaomiDevice, 0, len(state.Devices))
+	for _, device := range state.Devices {
+		if device.HasUnicast && device.Unicast != 0 {
+			deviceList = append(deviceList, device)
+		}
+	}
+	if len(deviceList) == 0 {
+		writeData(w, http.StatusOK, map[string]any{"devices": publicXiaomiDevices(state.Devices), "unanswered": []string{}})
+		return
+	}
+
+	s.xiaomiStatusMu.Lock()
+	s.xiaomiRefreshSeen = make(map[uint16]bool)
+	s.xiaomiStatusMu.Unlock()
+	defer func() {
+		s.xiaomiStatusMu.Lock()
+		s.xiaomiRefreshSeen = nil
+		s.xiaomiStatusMu.Unlock()
+	}()
+
+	for _, device := range deviceList {
+		if err := mesh.RequestStatus(device.Unicast); err != nil {
+			slog.Warn("[xiaomi][Mesh] 查询设备状态失败", "device", device.DID, "unicast", device.Unicast, "error", err)
+		}
+	}
+
+	deadline := time.Now().Add(xiaomiMeshRefreshWindow)
+	for time.Now().Before(deadline) {
+		s.xiaomiStatusMu.Lock()
+		seen := len(s.xiaomiRefreshSeen)
+		s.xiaomiStatusMu.Unlock()
+		if seen >= len(deviceList) {
+			break
+		}
+		select {
+		case <-r.Context().Done():
+			return
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+
+	s.xiaomiStatusMu.Lock()
+	unanswered := make([]string, 0, len(deviceList))
+	for _, device := range deviceList {
+		if !s.xiaomiRefreshSeen[device.Unicast] {
+			unanswered = append(unanswered, device.DID)
+		}
+	}
+	s.xiaomiStatusMu.Unlock()
+
+	writeData(w, http.StatusOK, map[string]any{
+		"devices":    publicXiaomiDevices(s.cfg.Store.Xiaomi().Devices),
+		"unanswered": unanswered,
+	})
 }
 
 // shouldUseXiaomiGATT 判断设备是否应优先尝试 GATT 直连：只有插座类设备
@@ -488,6 +671,9 @@ func (s *Server) ensureXiaomiMesh() error {
 			return fmt.Errorf("%w: %v", errMeshUnavailable, openErr)
 		}
 		s.xiaomiMesh = mesh
+	}
+	if mesh := s.xiaomiMesh; mesh != nil {
+		mesh.OnStatus(s.onXiaomiMeshStatus)
 	}
 	if err := s.xiaomiMesh.ImportNetwork(netKey, appKey, uint32(state.Keys.IVIndex), s.cfg.MeshUnicast); err != nil {
 		slog.Warn("[xiaomi][Mesh] 导入 Mesh 网络失败", "unicast", s.cfg.MeshUnicast, "error", err)
@@ -647,11 +833,11 @@ func (s *Server) controlXiaomiSwitch(did string, on bool) (bool, error) {
 	if !device.HasUnicast || device.Unicast == 0 {
 		return false, errXiaomiUnicastMissing
 	}
-	if err := s.controlXiaomiDevice(context.Background(), device, on); err != nil {
+	if _, err := s.controlXiaomiDevice(context.Background(), device, on); err != nil {
 		return false, err
 	}
-	if _, err := s.cfg.Store.SetXiaomiDevicePower(device.DID, on); err != nil {
-		return false, err
+	if updated, ok := s.xiaomiDevice(device.DID); ok && updated.On != nil {
+		return *updated.On, nil
 	}
 	return on, nil
 }

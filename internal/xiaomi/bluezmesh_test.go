@@ -457,3 +457,49 @@ func TestNewMeshDeviceUUIDShape(t *testing.T) {
 		t.Fatalf("UUID 变体位为 %#x, want 0x80", variant)
 	}
 }
+
+// TestOnOffStatusDispatch 校验设备回报的 OnOff Status 会交给注册的回调。
+func TestOnOffStatusDispatch(t *testing.T) {
+	mesh := &BlueZMesh{}
+	element := &meshElement{mesh: mesh}
+	type report struct {
+		unicast uint16
+		on      bool
+	}
+	reports := make(chan report, 4)
+	mesh.OnStatus(func(unicast uint16, on bool) {
+		reports <- report{unicast: unicast, on: on}
+	})
+
+	cast := dbus.MakeVariant("")
+	element.MessageReceived(0x0104, 0, cast, []byte{0x82, 0x04, 0x01})
+	element.MessageReceived(0x0104, 0, cast, []byte{0x82, 0x04, 0x00})
+	element.MessageReceived(0x0104, 0, cast, []byte{0x82, 0x02, 0x01, 0x00}) // Set 不是回报
+
+	if got := <-reports; got.unicast != 0x0104 || !got.on {
+		t.Fatalf("first report = %+v", got)
+	}
+	if got := <-reports; got.unicast != 0x0104 || got.on {
+		t.Fatalf("second report = %+v", got)
+	}
+	select {
+	case got := <-reports:
+		t.Fatalf("unexpected extra report: %+v", got)
+	default:
+	}
+}
+
+func TestBuildOnOffGet(t *testing.T) {
+	if got := BuildOnOffGet(); len(got) != 2 || got[0] != 0x82 || got[1] != 0x01 {
+		t.Fatalf("BuildOnOffGet() = %v, want [0x82 0x01]", got)
+	}
+}
+
+// TestConfigModelAppBindPDU 校验模型绑定报文的 opcode 与参数编码。
+func TestConfigModelAppBindPDU(t *testing.T) {
+	got := configModelAppBindPDU(0x0100, 0, meshModelGenOnOffCli)
+	want := []byte{0x80, 0x3d, 0x00, 0x01, 0x00, 0x00, 0x05, 0x00}
+	if string(got) != string(want) {
+		t.Fatalf("configModelAppBindPDU() = % x, want % x", got, want)
+	}
+}

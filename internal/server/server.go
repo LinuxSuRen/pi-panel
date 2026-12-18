@@ -134,6 +134,9 @@ type Server struct {
 	xiaomiMeshMu        sync.Mutex
 	xiaomiMesh          MeshController
 	xiaomiMeshReady     bool
+	xiaomiStatusMu      sync.Mutex
+	xiaomiStatusWaiters map[uint16]chan bool
+	xiaomiRefreshSeen   map[uint16]bool
 	meshSetupMu         sync.Mutex
 	meshSetupJob        meshSetupState
 }
@@ -270,6 +273,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/xiaomi/login/{id}", s.requireAuth(s.handleXiaomiLoginPoll))
 	s.mux.HandleFunc("GET /api/xiaomi/devices", s.requireAuth(s.handleXiaomiDevices))
 	s.mux.HandleFunc("PUT /api/xiaomi/devices/{id}/power", s.requireAuth(s.handleXiaomiPower))
+	s.mux.HandleFunc("POST /api/xiaomi/devices/refresh", s.requireAuth(s.handleXiaomiRefresh))
 	s.mux.HandleFunc("GET /api/xiaomi/status", s.requireAuth(s.handleXiaomiStatus))
 	s.mux.HandleFunc("GET /api/bluetooth/mesh/status", s.requireAuth(s.handleMeshStatus))
 	s.mux.HandleFunc("POST /api/bluetooth/mesh/setup", s.requireAuth(s.handleMeshSetup))

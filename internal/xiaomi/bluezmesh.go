@@ -41,6 +41,7 @@ package xiaomi
 
 import (
 	"crypto/rand"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -162,16 +163,19 @@ type BlueZMesh struct {
 	app  *meshApplication
 	ele  *meshElement
 
-	mu          sync.Mutex
-	imported    bool
-	closed      bool
-	token       uint64
-	deviceUUID  [16]byte
-	unicast     uint16
-	devKey      []byte
-	nodePath    dbus.ObjectPath
-	elementPath dbus.ObjectPath
-	tid         uint32
+	mu         sync.Mutex
+	imported   bool
+	closed     bool
+	token      uint64
+	deviceUUID [16]byte
+	// statusHandler 由上层（server）注册，用来把设备回报的 OnOff Status
+	// 写回持久化状态。
+	statusHandler func(unicast uint16, on bool)
+	unicast       uint16
+	devKey        []byte
+	nodePath      dbus.ObjectPath
+	elementPath   dbus.ObjectPath
+	tid           uint32
 }
 
 // meshApplication 实现 org.bluez.mesh.Application1 与 ObjectManager。
@@ -190,6 +194,9 @@ type meshJoinResult struct {
 type meshElement struct {
 	index  byte
 	models []meshModel
+	// mesh 指回所属客户端，用来把 org.bluez.mesh.Element1.MessageReceived
+	// 收到的 OnOff Status 送回节点状态处理。
+	mesh *BlueZMesh
 }
 
 // OpenBlueZMesh 连接系统 D-Bus 并注册 mesh 应用（Application1 + Element1）。
@@ -224,6 +231,7 @@ func OpenBlueZMesh() (*BlueZMesh, error) {
 		m.deviceUUID = state.uuid
 		m.token = state.token
 	}
+	m.ele.mesh = m
 	if err := m.exportApplication(); err != nil {
 		conn.Close()
 		return nil, err
@@ -348,8 +356,41 @@ func (a *meshApplication) JoinFailed(reason string) *dbus.Error {
 }
 
 // MessageReceived 由 daemon 在收到发给本节点模型的消息时调用。
+//
+// 设备对 Generic OnOff Set/Get 的回报（OnOff Status，opcode 0x8204）会从这里
+// 进来：daemon 按元素地址投递，模型必须已绑定 AppKey，否则消息在 daemon 侧直接
+// 丢弃（mesh/model.c 的 has_binding 检查）。
 func (e *meshElement) MessageReceived(source uint16, keyIndex uint16, destination dbus.Variant, data []byte) *dbus.Error {
+	if e.mesh != nil {
+		e.mesh.handleAccessPDU(source, data)
+	}
 	return nil
+}
+
+// handleAccessPDU 解析设备回报的 OnOff Status 并交给上层。
+func (m *BlueZMesh) handleAccessPDU(source uint16, data []byte) {
+	// Generic OnOff Status: [0x82, 0x04, present_state, (target, remaining)]
+	if len(data) < 3 || data[0] != 0x82 || data[1] != 0x04 {
+		return
+	}
+	m.dispatchStatus(source, data[2]&0x01 == 1)
+}
+
+// OnStatus 注册设备状态回报回调。回调在 D-Bus 分发 goroutine 上执行，实现方
+// 必须自行控制耗时。
+func (m *BlueZMesh) OnStatus(handler func(unicast uint16, on bool)) {
+	m.mu.Lock()
+	m.statusHandler = handler
+	m.mu.Unlock()
+}
+
+func (m *BlueZMesh) dispatchStatus(unicast uint16, on bool) {
+	m.mu.Lock()
+	handler := m.statusHandler
+	m.mu.Unlock()
+	if handler != nil {
+		handler(unicast, on)
+	}
 }
 
 // DevKeyMessageReceived 由 daemon 在收到设备密钥加密的消息时调用。
@@ -511,7 +552,48 @@ func (m *BlueZMesh) ensureKeysLocked(netKey, appKey []byte) error {
 	if err := m.ensureSelfDevKeyLocked(); err != nil {
 		return err
 	}
-	return m.activateAppKeyLocked(appKey)
+	if err := m.activateAppKeyLocked(appKey); err != nil {
+		return err
+	}
+	return m.ensureModelBindingLocked()
+}
+
+// ensureModelBindingLocked 把 AppKey 绑定到本地 Gen OnOff Client 模型。
+//
+// AppKey 进了网络层不等于模型能收消息：BlueZ 在 mesh/model.c 里用
+// has_binding() 过滤，没有绑定的模型收不到任何 AppKey 加密的报文（包括设备对
+// Set/Get 的 OnOff Status）。绑定同样通过给自己投递 Config Model App Bind
+// （opcode 0x803D，SIG 模型 ID 0x0005）完成，结果写入 node.json，重启后仍然有效。
+func (m *BlueZMesh) ensureModelBindingLocked() error {
+	if m.unicast == 0 || m.nodePath == "" {
+		return errors.New("尚未附着节点，无法绑定模型")
+	}
+	pdu := configModelAppBindPDU(m.unicast, meshPrimaryAppIndex, meshModelGenOnOffCli)
+	err := m.conn.Object(meshServiceName, m.nodePath).
+		Call(meshNodeIface+".DevKeySend", 0,
+			m.elementPath, m.unicast, true, meshPrimaryNetIndex,
+			map[string]dbus.Variant{}, pdu).Err
+	if err != nil {
+		return meshCallError("绑定 AppKey 到模型", err, 0)
+	}
+	return nil
+}
+
+// configModelAppBindPDU 构造 Config Model App Bind 的 Access 层 PDU。
+//
+// 参数布局与 BlueZ cfgmod-server.c 的 model_app_bind() 一致：
+//
+//	octet0..1  opcode 0x803D（>=0x8000 的 access opcode 按大端两字节编码）
+//	octet2..3  Element Address（LE）
+//	octet4..5  AppKey Index（LE）
+//	octet6..7  SIG Model ID（LE）
+func configModelAppBindPDU(elementAddr, appIndex, modelID uint16) []byte {
+	pdu := make([]byte, 8)
+	binary.BigEndian.PutUint16(pdu[0:], 0x803d)
+	binary.LittleEndian.PutUint16(pdu[2:], elementAddr)
+	binary.LittleEndian.PutUint16(pdu[4:], appIndex)
+	binary.LittleEndian.PutUint16(pdu[6:], modelID)
+	return pdu
 }
 
 // ensureSelfDevKeyLocked 把本节点自己的 unicast 注册成"远端"设备密钥条目。
@@ -631,6 +713,28 @@ func (m *BlueZMesh) SetOnOff(dst uint16, on bool) error {
 			map[string]dbus.Variant{}, data).Err
 	if err != nil {
 		return meshCallError("发送 Generic OnOff", err, 0)
+	}
+	return nil
+}
+
+// RequestStatus 向 dst 发送 Generic OnOff Get，设备的回报会从 OnStatus 回调出来。
+func (m *BlueZMesh) RequestStatus(dst uint16) error {
+	if dst == 0 {
+		return errors.New("目标地址不能为 0")
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed {
+		return errors.New("BlueZ Mesh 客户端已关闭")
+	}
+	if !m.imported || m.nodePath == "" {
+		return errors.New("尚未导入网络，请先调用 ImportNetwork")
+	}
+	err := m.conn.Object(meshServiceName, m.nodePath).
+		Call(meshNodeIface+".Send", 0, m.elementPath, dst, meshPrimaryAppIndex,
+			map[string]dbus.Variant{}, BuildOnOffGet()).Err
+	if err != nil {
+		return meshCallError("查询 Generic OnOff", err, 0)
 	}
 	return nil
 }
