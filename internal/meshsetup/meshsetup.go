@@ -415,7 +415,7 @@ func (p *Probe) notes(status Status) []string {
 	if !status.Supported {
 		notes = append(notes, "蓝牙 Mesh 需要 Linux 与至少一个支持 BLE 的蓝牙适配器。")
 	}
-	if !status.Privileged {
+	if !status.Privileged && !status.Available {
 		notes = append(notes, "面板当前以非 root 用户运行，不能安装软件包或启动系统服务；请手动执行上面的命令，或让面板以 root 运行。")
 	}
 	if !status.MeshdInstalled && !status.InstallSupported {
