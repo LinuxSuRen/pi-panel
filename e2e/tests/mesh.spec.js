@@ -11,6 +11,8 @@ const meshStatus = {
   meshd_installed: false,
   service_unit_installed: false,
   service_active: false,
+  crypto_available: true,
+  crypto_blocked_files: [],
   package_manager: 'apt-get',
   package_name: 'bluez-meshd',
   install_supported: true,
@@ -57,6 +59,7 @@ test('explains a missing Bluetooth Mesh service and offers copyable commands', a
   await expect(dialog).toContainText('本机硬件支持，蓝牙 Mesh 服务尚未就绪')
   await expect(dialog).toContainText('未安装')
   await expect(dialog).toContainText('hci0')
+  await expect(dialog).toContainText('内核 AF_ALG AEAD')
   await expect(dialog).toContainText('sudo apt-get install -y bluez-meshd')
   await expect(dialog).toContainText('非 root')
   // 非 root 时不提供自动安装按钮，只给命令。

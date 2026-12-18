@@ -78,7 +78,7 @@ pi-panel 是一个**单二进制**的树莓派设备管理面板。Go 后端直�
 
 服务启动后会在后台逐个读取一次已保存蓝牙设备的状态，不会阻塞面板启动；读取失败时状态为未知，可手动重试。首页「电子开关」同时显示 GPIO 和支持开关的蓝牙设备，蓝牙显示最后一次读取或操作的状态及时间；快照不会反复连接蓝牙设备。临时开启和定时任务目前仅支持 GPIO。
 
-小米蓝牙 Mesh 设备通过本机 `bluetooth-mesh` 服务（BlueZ）控制。面板在「小米蓝牙」页提供「Mesh 环境检查」：会检查本机是否为 Linux、是否有蓝牙适配器、`bluetooth-meshd` 与 `bluetooth-mesh.service` 是否安装、服务是否运行，并给出「本机能否使用 Mesh」的结论。缺少时按提示安装启用即可（Debian/Ubuntu 为 `sudo apt-get install -y bluez-meshd`，然后 `sudo systemctl enable --now bluetooth-mesh`）。面板以非 root 运行时只展示需要手动执行的命令，不会自行提权；以 root 运行时可在二次确认后自动安装，否则启动/安装失败的原因只会写进服务端日志。控制请求返回「蓝牙 Mesh 服务不可用」时，页面会自动打开该检查对话框。
+小米蓝牙 Mesh 设备通过本机 `bluetooth-mesh` 服务（BlueZ）控制。面板在「小米蓝牙」页提供「Mesh 环境检查」：会检查本机是否为 Linux、是否有蓝牙适配器、`bluetooth-meshd` 与 `bluetooth-mesh.service` 是否安装、服务是否运行，并给出「本机能否使用 Mesh」的结论。缺少时按提示安装启用即可（Debian/Ubuntu 为 `sudo apt-get install -y bluez-meshd`，然后 `sudo systemctl enable --now bluetooth-mesh`）。面板以非 root 运行时只展示需要手动执行的命令，不会自行提权；以 root 运行时可在二次确认后自动安装，否则启动/安装失败的原因只会写进服务端日志。控制请求返回「蓝牙 Mesh 服务不可用」时，页面会自动打开该检查对话框。另外 `bluetooth-meshd` 依赖内核 AF_ALG AEAD（`algif_aead`，AES-CCM）：若系统为缓解 CVE 禁用了该模块，服务会一直停在 `activating` 且日志只有 `Mesh Crypto functions unavailable`，检查对话框会直接指出是哪个 modprobe 配置在拦截，并提示确认内核已修复对应漏洞后再放行。
 
 Linux 使用 BlueZ 系统服务及默认 `hci0` 适配器，运行用户需要访问系统 D-Bus 和蓝牙的权限；树莓派 Linux 构建已交叉编译，尚未实机验证。macOS 使用 CoreBluetooth，须在系统设置中允许面板进程访问蓝牙；macOS 源码构建须启用 CGO（`make build` 默认启用），`CGO_ENABLED=0` 时蓝牙不可用。服务端没有适配器、权限不足或蓝牙关闭时，页面会提示，其他功能仍可使用。容器部署需要额外访问宿主机 BlueZ 和系统 D-Bus，默认镜像配置未提供此访问。
 

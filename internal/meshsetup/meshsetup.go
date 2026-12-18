@@ -36,6 +36,7 @@ const (
 	ReasonNoAdapter           = "no_adapter"
 	ReasonMeshdMissing        = "meshd_missing"
 	ReasonServiceUnitMissing  = "service_unit_missing"
+	ReasonCryptoUnavailable   = "crypto_unavailable"
 	ReasonServiceInactive     = "service_inactive"
 )
 
@@ -46,6 +47,8 @@ var (
 	ErrNoAdapter           = errors.New("没有可用的蓝牙适配器")
 	ErrRequiresRoot        = errors.New("需要 root 权限才能安装或启动蓝牙 Mesh 服务")
 	ErrInstallUnsupported  = errors.New("当前发行版不支持自动安装蓝牙 Mesh 服务")
+	ErrCryptoUnavailable   = errors.New("内核未启用 AF_ALG AEAD，蓝牙 Mesh 服务无法完成加密初始化")
+	ErrCryptoBlocked       = errors.New("algif_aead 被系统配置禁用，需要管理员确认后放行")
 	ErrStillUnavailable    = errors.New("安装后蓝牙 Mesh 服务仍不可用")
 )
 
@@ -93,6 +96,8 @@ type Status struct {
 	MeshdInstalled         bool      `json:"meshd_installed"`
 	ServiceUnitInstalled   bool      `json:"service_unit_installed"`
 	ServiceActive          bool      `json:"service_active"`
+	CryptoAvailable        bool      `json:"crypto_available"`
+	CryptoBlockedFiles     []string  `json:"crypto_blocked_files"`
 	PackageManager         string    `json:"package_manager"`
 	PackageName            string    `json:"package_name"`
 	InstallSupported       bool      `json:"install_supported"`
@@ -111,6 +116,9 @@ type Options struct {
 	Glob     func(string) ([]string, error)
 	ReadFile func(string) ([]byte, error)
 	Run      func(context.Context, string, ...string) (string, error)
+	// Crypto reports whether AF_ALG can do AES-CCM ("ccm(aes)"); nil probes
+	// the running kernel.
+	Crypto func() bool
 }
 
 // Probe inspects and repairs the host Bluetooth Mesh setup.
@@ -137,6 +145,7 @@ func NewMock() *Probe {
 		Exists:   func(string) (bool, error) { return false, nil },
 		Glob:     func(string) ([]string, error) { return []string{"/sys/class/bluetooth/hci0"}, nil },
 		ReadFile: func(string) ([]byte, error) { return nil, os.ErrNotExist },
+		Crypto:   func() bool { return true },
 		Run: func(_ context.Context, name string, args ...string) (string, error) {
 			if name == "systemctl" && len(args) == 2 && args[0] == "is-active" {
 				if args[1] == meshService {
@@ -172,6 +181,9 @@ func (p *Probe) defaults() Options {
 	if opts.Run == nil {
 		opts.Run = runCommand
 	}
+	if opts.Crypto == nil {
+		opts.Crypto = aeadAvailable
+	}
 	return opts
 }
 
@@ -182,11 +194,12 @@ func (p *Probe) defaults() Options {
 func (p *Probe) Status(ctx context.Context) Status {
 	opts := p.defaults()
 	status := Status{
-		Platform: opts.GOOS,
-		Adapters: []Adapter{},
-		Commands: []string{},
-		Notes:    []string{},
-		Reason:   ReasonOK,
+		Platform:           opts.GOOS,
+		Adapters:           []Adapter{},
+		Commands:           []string{},
+		Notes:              []string{},
+		CryptoBlockedFiles: []string{},
+		Reason:             ReasonOK,
 	}
 	status.Privileged = opts.Euid() == 0
 	if opts.GOOS != "linux" {
@@ -204,6 +217,8 @@ func (p *Probe) Status(ctx context.Context) Status {
 	status.PackageManager = p.packageManager(opts)
 	status.PackageName = packageName(status.PackageManager)
 	status.InstallSupported = status.PackageName != ""
+	status.CryptoAvailable = opts.Crypto()
+	status.CryptoBlockedFiles = aeadBlockingConfigs(opts)
 
 	switch {
 	case len(status.Adapters) == 0:
@@ -215,12 +230,15 @@ func (p *Probe) Status(ctx context.Context) Status {
 	case !status.ServiceUnitInstalled:
 		status.Reason = ReasonServiceUnitMissing
 		status.Detail = "已找到 bluetooth-meshd，但缺少 bluetooth-mesh.service 单元，BlueZ 安装可能不完整。"
-	case !status.ServiceActive:
-		status.Reason = ReasonServiceInactive
-		status.Detail = "bluetooth-mesh 服务未运行，启动后即可控制小米 Mesh 设备。"
-	default:
+	case status.ServiceActive:
 		status.Available = true
 		status.Detail = "蓝牙 Mesh 服务可用。"
+	case !status.CryptoAvailable:
+		status.Reason = ReasonCryptoUnavailable
+		status.Detail = cryptoDetail(status.CryptoBlockedFiles)
+	default:
+		status.Reason = ReasonServiceInactive
+		status.Detail = "bluetooth-mesh 服务未运行，启动后即可控制小米 Mesh 设备。"
 	}
 	// Supported 只描述硬性条件（Linux + 有适配器）：服务没起来也能修。
 	status.Supported = len(status.Adapters) > 0
@@ -258,6 +276,19 @@ func (p *Probe) Setup(ctx context.Context) (Status, error) {
 		}
 	} else if !status.ServiceUnitInstalled {
 		return status, fmt.Errorf("%w: 缺少 bluetooth-mesh.service 单元", ErrInstallUnsupported)
+	}
+	if !status.CryptoAvailable {
+		if len(status.CryptoBlockedFiles) > 0 {
+			return status, fmt.Errorf("%w: %s", ErrCryptoBlocked, strings.Join(status.CryptoBlockedFiles, "、"))
+		}
+		// 模块只是没加载时，加载它属于修复而不是绕过系统策略。
+		if out, err := opts.Run(ctx, "modprobe", "algif_aead"); err != nil {
+			return status, fmt.Errorf("加载 algif_aead 失败: %w: %s", err, tail(out))
+		}
+		status = p.Status(ctx)
+		if !status.CryptoAvailable {
+			return status, ErrCryptoUnavailable
+		}
 	}
 	if out, err := opts.Run(ctx, "systemctl", "enable", "--now", meshUnit); err != nil {
 		return status, fmt.Errorf("启动 bluetooth-mesh 服务失败: %w: %s", err, tail(out))
@@ -354,16 +385,24 @@ func (p *Probe) commands(status Status) []string {
 	if !status.Privileged {
 		prefix = "sudo "
 	}
-	commands := make([]string, 0, 2)
+	commands := make([]string, 0, 3)
 	installable := !status.MeshdInstalled && status.InstallSupported
 	if installable {
 		commands = append(commands, prefix+installCommand(status.PackageManager))
 	}
+	if !status.CryptoAvailable {
+		// 被系统策略禁用时启动只会再失败一次，只把决定权留给管理员。
+		if len(status.CryptoBlockedFiles) > 0 {
+			return commands
+		}
+		return append(commands, prefix+"modprobe algif_aead", prefix+"systemctl restart "+meshUnit)
+	}
 	if status.ServiceUnitInstalled && !status.ServiceActive {
-		commands = append(commands, prefix+"systemctl enable --now "+meshUnit)
-	} else if installable {
+		return append(commands, prefix+"systemctl enable --now "+meshUnit)
+	}
+	if installable {
 		// 安装包同时带来单元与依赖，启动一次即可。
-		commands = append(commands, prefix+"systemctl enable --now "+meshUnit)
+		return append(commands, prefix+"systemctl enable --now "+meshUnit)
 	}
 	return commands
 }
@@ -382,7 +421,83 @@ func (p *Probe) notes(status Status) []string {
 	if !status.MeshdInstalled && !status.InstallSupported {
 		notes = append(notes, "自动安装目前只覆盖使用 apt-get 的 Debian/Ubuntu；其他发行版请用本机包管理器安装 bluetooth-meshd 并启用 bluetooth-mesh 服务。")
 	}
+	if !status.CryptoAvailable {
+		if len(status.CryptoBlockedFiles) > 0 {
+			notes = append(notes, fmt.Sprintf("%s 禁用了 algif_aead（常见于 CVE 缓解配置），而 bluetooth-meshd 需要 AES-CCM。确认内核已修复对应漏洞后，注释或删除该规则并执行 sudo modprobe algif_aead，再重启 bluetooth-mesh；未确认前不要移除，以免重新暴露风险。", strings.Join(status.CryptoBlockedFiles, "、")))
+		} else {
+			notes = append(notes, "可先执行 sudo modprobe algif_aead 再重启 bluetooth-mesh；仍失败时确认内核启用了 CONFIG_CRYPTO_USER_API_AEAD。")
+		}
+	}
 	return notes
+}
+
+// modprobeDirs are the directories systemd's modprobe wrapper reads. /lib and
+// /usr/lib are usually the same files on Ubuntu; duplicate file names are
+// collapsed when reporting.
+var modprobeDirs = []string{"/etc/modprobe.d", "/run/modprobe.d", "/usr/lib/modprobe.d", "/lib/modprobe.d"}
+
+// aeadBlockingConfigs returns the modprobe configs that keep algif_aead from
+// loading. BlueZ mesh cannot fall back to another crypto backend, so this is
+// the difference between "service is not running" and "service cannot start".
+func aeadBlockingConfigs(opts Options) []string {
+	blocked := []string{}
+	seen := make(map[string]struct{})
+	for _, dir := range modprobeDirs {
+		paths, err := opts.Glob(filepath.Join(dir, "*.conf"))
+		if err != nil {
+			continue
+		}
+		for _, path := range paths {
+			data, err := opts.ReadFile(path)
+			if err != nil || !blocksAEAD(string(data)) {
+				continue
+			}
+			name := filepath.Base(path)
+			if _, ok := seen[name]; ok {
+				continue
+			}
+			seen[name] = struct{}{}
+			blocked = append(blocked, path)
+		}
+	}
+	return blocked
+}
+
+// blocksAEAD reports whether a modprobe config prevents loading algif_aead.
+func blocksAEAD(content string) bool {
+	for _, line := range strings.Split(content, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		fields := strings.Fields(line)
+		if len(fields) < 2 {
+			continue
+		}
+		switch fields[0] {
+		case "blacklist":
+			if fields[1] == "algif_aead" {
+				return true
+			}
+		case "install":
+			if fields[1] != "algif_aead" || len(fields) < 3 {
+				continue
+			}
+			// The standard rule is /sbin/modprobe ...; anything else blocks.
+			if strings.HasPrefix(fields[2], "/sbin/modprobe") || strings.HasPrefix(fields[2], "/usr/sbin/modprobe") {
+				continue
+			}
+			return true
+		}
+	}
+	return false
+}
+
+func cryptoDetail(blocked []string) string {
+	if len(blocked) > 0 {
+		return fmt.Sprintf("内核未启用 AF_ALG AEAD：%s 禁用了 algif_aead，而 bluetooth-meshd 需要 AES-CCM，因此服务起不来。", strings.Join(blocked, "、"))
+	}
+	return "内核未启用 AF_ALG AEAD（algif_aead 未加载或内核缺少 CONFIG_CRYPTO_USER_API_AEAD），bluetooth-meshd 需要 AES-CCM，因此服务起不来。"
 }
 
 func runCommand(ctx context.Context, name string, args ...string) (string, error) {

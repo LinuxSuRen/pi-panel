@@ -38,14 +38,24 @@ const verdict = computed(() => {
 const checks = computed(() => {
   const value = status.value
   if (!value) return []
-  return [
+  const items = [
     { label: '操作系统', value: value.platform === 'linux' ? 'Linux' : value.platform, ok: value.platform === 'linux' },
     { label: '蓝牙适配器', value: adapterLabel.value, ok: (value.adapters || []).length > 0 },
     { label: 'bluetooth-meshd', value: value.meshd_installed ? '已安装' : '未安装', ok: value.meshd_installed },
-    { label: 'bluetooth-mesh.service', value: value.service_unit_installed ? '已安装' : '缺失', ok: value.service_unit_installed },
+    { label: 'bluetooth-mesh.service', value: value.service_unit_installed ? '已安装' : '缺失', ok: value.service_unit_installed }
+  ]
+  if (value.platform === 'linux') {
+    items.push({
+      label: '内核 AF_ALG AEAD',
+      value: value.crypto_available ? '可用' : (value.crypto_blocked_files || []).length ? '被配置禁用' : '不可用',
+      ok: Boolean(value.crypto_available)
+    })
+  }
+  items.push(
     { label: 'Mesh 服务状态', value: value.service_active ? '运行中' : '未运行', ok: value.service_active },
     { label: '面板权限', value: value.privileged ? 'root，可以自动修复' : '非 root，需要手动执行命令', ok: value.privileged }
-  ]
+  )
+  return items
 })
 
 function stopPolling() {

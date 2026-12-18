@@ -168,6 +168,25 @@ func TestMeshSetupRejectsUnknownDistro(t *testing.T) {
 	}
 }
 
+func TestMeshSetupRejectsBlockedCrypto(t *testing.T) {
+	status := missingMeshStatus()
+	status.Privileged = true
+	status.MeshdInstalled = true
+	status.ServiceUnitInstalled = true
+	status.CryptoBlockedFiles = []string{"/etc/modprobe.d/disable-algif_aead.conf"}
+	probe := &fakeMeshSetup{status: status}
+	env := newMeshTestEnv(t, probe)
+	loginAndChangePassword(t, env)
+
+	code, body := env.do(t, http.MethodPost, "/api/bluetooth/mesh/setup", map[string]bool{"confirm": true})
+	if code != http.StatusConflict || !bytes.Contains(body, []byte("mesh_setup_crypto_blocked")) {
+		t.Fatalf("blocked crypto setup = %d %s", code, body)
+	}
+	if probe.setupCalls() != 0 {
+		t.Fatal("setup ran while algif_aead is blocked")
+	}
+}
+
 func TestMeshSetupRunsInBackground(t *testing.T) {
 	status := missingMeshStatus()
 	status.Privileged = true

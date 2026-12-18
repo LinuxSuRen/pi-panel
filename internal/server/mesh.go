@@ -113,6 +113,12 @@ func (s *Server) handleMeshSetup(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "mesh_setup_unsupported")
 		return
 	}
+	// algif_aead disabled by a modprobe policy is a security decision for the
+	// administrator, not something the panel may override.
+	if !status.CryptoAvailable && len(status.CryptoBlockedFiles) > 0 {
+		writeError(w, http.StatusConflict, "mesh_setup_crypto_blocked")
+		return
+	}
 	if !s.beginMeshSetup() {
 		writeError(w, http.StatusConflict, "mesh_setup_busy")
 		return
@@ -149,6 +155,10 @@ func meshSetupFailureMessage(err error) string {
 		return "当前系统不支持蓝牙 Mesh"
 	case errors.Is(err, meshsetup.ErrNoAdapter):
 		return "没有检测到蓝牙适配器"
+	case errors.Is(err, meshsetup.ErrCryptoBlocked):
+		return "algif_aead 被系统配置禁用，请按提示确认后手动放行"
+	case errors.Is(err, meshsetup.ErrCryptoUnavailable):
+		return "内核未启用 AF_ALG AEAD，无法完成 Mesh 加密初始化"
 	case errors.Is(err, meshsetup.ErrStillUnavailable):
 		return "安装完成但服务仍未就绪，请查看服务端日志"
 	default:

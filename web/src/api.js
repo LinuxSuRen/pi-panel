@@ -38,6 +38,7 @@ const ERROR_MESSAGES = {
   mesh_setup_requires_root: '面板没有 root 权限，无法自动安装；请复制提示中的命令手动执行',
   mesh_setup_unsupported: '当前系统不支持自动安装蓝牙 Mesh 服务，请按提示手动执行',
   mesh_setup_busy: '已有安装任务正在进行，请稍候',
+  mesh_setup_crypto_blocked: '内核的 AF_ALG AEAD 被系统配置禁用，需要管理员确认后放行',
   mesh_control_failed: '设备控制失败，请确认设备在蓝牙 Mesh 网络内',
   not_found: '请求的资源不存在',
   forbidden_origin: '请求来源校验失败，请刷新页面后重试',

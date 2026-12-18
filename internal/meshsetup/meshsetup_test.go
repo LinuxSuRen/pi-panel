@@ -19,15 +19,23 @@ type fakeHost struct {
 	runs      []string
 	installOK bool
 	euid      int
+	crypto    bool
+	// modprobeFiles maps a glob pattern to matching config files; their
+	// contents come from modprobeContent.
+	modprobeFiles   map[string][]string
+	modprobeContent map[string]string
 }
 
 func newFakeHost() *fakeHost {
 	return &fakeHost{
-		lookPath:  map[string]bool{},
-		files:     map[string]bool{},
-		units:     map[string]bool{},
-		installOK: true,
-		euid:      1000,
+		lookPath:        map[string]bool{},
+		files:           map[string]bool{},
+		units:           map[string]bool{},
+		installOK:       true,
+		euid:            1000,
+		crypto:          true,
+		modprobeFiles:   map[string][]string{},
+		modprobeContent: map[string]string{},
 	}
 }
 
@@ -41,9 +49,21 @@ func (f *fakeHost) probe() *Probe {
 			}
 			return "", exec.ErrNotFound
 		},
-		Exists:   func(path string) (bool, error) { return f.files[path], nil },
-		Glob:     func(string) ([]string, error) { return f.adapters, nil },
-		ReadFile: func(string) ([]byte, error) { return nil, os.ErrNotExist },
+		Exists: func(path string) (bool, error) { return f.files[path], nil },
+		Glob: func(pattern string) ([]string, error) {
+			if strings.Contains(pattern, "hci") {
+				return f.adapters, nil
+			}
+			return f.modprobeFiles[pattern], nil
+		},
+		ReadFile: func(path string) ([]byte, error) {
+			content, ok := f.modprobeContent[path]
+			if !ok {
+				return nil, os.ErrNotExist
+			}
+			return []byte(content), nil
+		},
+		Crypto: func() bool { return f.crypto },
 		Run: func(_ context.Context, name string, args ...string) (string, error) {
 			f.runs = append(f.runs, name+" "+strings.Join(args, " "))
 			switch {
@@ -62,6 +82,12 @@ func (f *fakeHost) probe() *Probe {
 			case name == "systemctl" && len(args) == 3 && args[0] == "enable":
 				f.units[args[2]] = true
 				return "", nil
+			case name == "modprobe" && len(args) == 1 && args[0] == "algif_aead":
+				if f.installOK {
+					f.crypto = true
+					return "", nil
+				}
+				return "modprobe: ERROR: could not insert 'algif_aead'", errors.New("exit status 1")
 			}
 			return "", nil
 		},
@@ -280,5 +306,123 @@ func TestMockProbeIsDeterministic(t *testing.T) {
 	}
 	if _, err := NewMock().Setup(context.Background()); !errors.Is(err, ErrRequiresRoot) {
 		t.Fatalf("mock setup err = %v, want ErrRequiresRoot", err)
+	}
+}
+
+func TestStatusReportsBlockedCrypto(t *testing.T) {
+	host := newFakeHost()
+	host.adapters = []string{"/sys/class/bluetooth/hci0"}
+	host.files[meshdPaths[0]] = true
+	host.files[unitPaths[0]] = true
+	host.lookPath["systemctl"] = true
+	host.crypto = false
+	host.modprobeFiles["/etc/modprobe.d/*.conf"] = []string{"/etc/modprobe.d/disable-algif_aead.conf"}
+	host.modprobeContent["/etc/modprobe.d/disable-algif_aead.conf"] = "# CVE workaround\ninstall algif_aead /bin/false\n"
+
+	status := host.probe().Status(context.Background())
+	if status.Reason != ReasonCryptoUnavailable || status.Available {
+		t.Fatalf("reason=%q available=%v, want %q/false", status.Reason, status.Available, ReasonCryptoUnavailable)
+	}
+	if len(status.CryptoBlockedFiles) != 1 || status.CryptoBlockedFiles[0] != "/etc/modprobe.d/disable-algif_aead.conf" {
+		t.Fatalf("blocked files = %v", status.CryptoBlockedFiles)
+	}
+	if len(status.Commands) != 0 {
+		t.Fatalf("commands = %v, want none while the module is blocked", status.Commands)
+	}
+	notes := strings.Join(status.Notes, " ")
+	if !strings.Contains(notes, "algif_aead") || !strings.Contains(notes, "CVE") {
+		t.Fatalf("notes = %v, want the algif_aead/CVE hint", status.Notes)
+	}
+	if !strings.Contains(status.Detail, "disable-algif_aead.conf") {
+		t.Fatalf("detail = %q, want the blocking file", status.Detail)
+	}
+}
+
+func TestStatusReportsMissingCryptoModule(t *testing.T) {
+	host := newFakeHost()
+	host.adapters = []string{"/sys/class/bluetooth/hci0"}
+	host.files[meshdPaths[0]] = true
+	host.files[unitPaths[0]] = true
+	host.lookPath["systemctl"] = true
+	host.crypto = false
+
+	status := host.probe().Status(context.Background())
+	if status.Reason != ReasonCryptoUnavailable {
+		t.Fatalf("reason = %q, want %q", status.Reason, ReasonCryptoUnavailable)
+	}
+	want := []string{"sudo modprobe algif_aead", "sudo systemctl restart " + meshUnit}
+	if strings.Join(status.Commands, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("commands = %v, want %v", status.Commands, want)
+	}
+}
+
+func TestSetupRefusesBlockedCrypto(t *testing.T) {
+	host := newFakeHost()
+	host.euid = 0
+	host.adapters = []string{"/sys/class/bluetooth/hci0"}
+	host.files[meshdPaths[0]] = true
+	host.files[unitPaths[0]] = true
+	host.lookPath["systemctl"] = true
+	host.crypto = false
+	host.modprobeFiles["/etc/modprobe.d/*.conf"] = []string{"/etc/modprobe.d/disable-algif_aead.conf"}
+	host.modprobeContent["/etc/modprobe.d/disable-algif_aead.conf"] = "install algif_aead /bin/false\n"
+
+	if _, err := host.probe().Setup(context.Background()); !errors.Is(err, ErrCryptoBlocked) {
+		t.Fatalf("err = %v, want ErrCryptoBlocked", err)
+	}
+	for _, call := range host.calls() {
+		if strings.HasPrefix(call, "modprobe") || strings.HasPrefix(call, "systemctl enable") {
+			t.Fatalf("setup ran a privileged command despite the block: %s", call)
+		}
+	}
+}
+
+func TestSetupLoadsMissingCryptoModule(t *testing.T) {
+	host := newFakeHost()
+	host.euid = 0
+	host.adapters = []string{"/sys/class/bluetooth/hci0"}
+	host.files[meshdPaths[0]] = true
+	host.files[unitPaths[0]] = true
+	host.lookPath["systemctl"] = true
+	host.crypto = false
+
+	status, err := host.probe().Setup(context.Background())
+	if err != nil {
+		t.Fatalf("Setup: %v", err)
+	}
+	if !status.Available {
+		t.Fatalf("status after setup = %+v, want available", status)
+	}
+	found := false
+	for _, call := range host.calls() {
+		if call == "modprobe algif_aead" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("calls = %v, want modprobe algif_aead", host.calls())
+	}
+}
+
+func TestBlocksAEADConfig(t *testing.T) {
+	blocked := []string{
+		"install algif_aead /bin/false\n",
+		"blacklist algif_aead\n",
+		"# comment\ninstall algif_aead /usr/bin/false\n",
+	}
+	for _, content := range blocked {
+		if !blocksAEAD(content) {
+			t.Fatalf("content %q should block algif_aead", content)
+		}
+	}
+	allowed := []string{
+		"install algif_aead /sbin/modprobe -q -- algif_aead\n",
+		"install algif_hash /bin/false\n",
+		"# install algif_aead /bin/false\n",
+	}
+	for _, content := range allowed {
+		if blocksAEAD(content) {
+			t.Fatalf("content %q should not block algif_aead", content)
+		}
 	}
 }
