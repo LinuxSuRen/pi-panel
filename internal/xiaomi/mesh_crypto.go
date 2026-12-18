@@ -264,6 +264,11 @@ func LowerTransportAccess(aid byte, upper []byte) []byte {
 // Generic OnOff Set opcode (SIG model, opcode 0x8202).
 var opGenericOnOffSet = []byte{0x82, 0x02}
 
+// BuildOnOffGet builds the Access message payload for Generic OnOff Get.
+func BuildOnOffGet() []byte {
+	return []byte{0x82, 0x01}
+}
+
 // BuildOnOffSet builds the Access message payload for Generic OnOff Set.
 func BuildOnOffSet(on bool, tid byte) []byte {
 	state := byte(0)

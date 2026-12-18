@@ -67,14 +67,19 @@ func (a fakeXiaomiAuth) Start(context.Context) (XiaomiLogin, error) {
 
 // fakeMesh records what the handler asked the BlueZ client to do.
 type fakeMesh struct {
-	mu       sync.Mutex
-	netKey   string
-	appKey   string
-	ivIndex  uint32
-	unicast  uint16
-	imported bool
-	commands []fakeMeshCommand
-	closed   bool
+	mu        sync.Mutex
+	netKey    string
+	appKey    string
+	ivIndex   uint32
+	unicast   uint16
+	imported  bool
+	commands  []fakeMeshCommand
+	closed    bool
+	status    func(unicast uint16, on bool)
+	deliver   bool
+	reportOn  *bool
+	reportFor map[uint16]bool
+	requested []uint16
 }
 
 type fakeMeshCommand struct {
@@ -95,9 +100,34 @@ func (m *fakeMesh) ImportNetwork(netKey, appKey []byte, ivIndex uint32, unicast 
 
 func (m *fakeMesh) SetOnOff(dst uint16, on bool) error {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	m.commands = append(m.commands, fakeMeshCommand{dst: dst, on: on})
+	handler, deliver, reported := m.status, m.deliver, on
+	if m.reportOn != nil {
+		reported = *m.reportOn
+	}
+	m.mu.Unlock()
+	if deliver && handler != nil {
+		handler(dst, reported)
+	}
 	return nil
+}
+
+func (m *fakeMesh) RequestStatus(dst uint16) error {
+	m.mu.Lock()
+	m.requested = append(m.requested, dst)
+	handler, deliver := m.status, m.deliver
+	reported, ok := m.reportFor[dst]
+	m.mu.Unlock()
+	if deliver && handler != nil && ok {
+		handler(dst, reported)
+	}
+	return nil
+}
+
+func (m *fakeMesh) OnStatus(handler func(unicast uint16, on bool)) {
+	m.mu.Lock()
+	m.status = handler
+	m.mu.Unlock()
 }
 
 func (m *fakeMesh) Close() error {
@@ -110,9 +140,24 @@ func (m *fakeMesh) Close() error {
 // newXiaomiEnv returns an authenticated environment past the forced password
 // change, with a clean Mesh unicast environment.
 func newXiaomiEnv(t *testing.T) *testEnv {
+	return newXiaomiEnvWithConfig(t, nil)
+}
+
+// newXiaomiEnvWithConfig 默认把 Mesh 后端设为 mock：单元测试不允许访问系统
+// D-Bus，需要真实路径的用例自己注入 XiaomiMesh 或改这个开关。
+func newXiaomiEnvWithConfig(t *testing.T, mutate func(*Config)) *testEnv {
 	t.Helper()
+	// 单测不需要真等 3 秒的设备回报窗口。
+	previous := xiaomiMeshConfirmTimeout
+	xiaomiMeshConfirmTimeout = 150 * time.Millisecond
+	t.Cleanup(func() { xiaomiMeshConfirmTimeout = previous })
 	t.Setenv(meshUnicastEnv, "")
-	env := newTestEnv(t)
+	env := newTestEnvWithConfig(t, noopOneWire{}, nil, func(cfg *Config) {
+		cfg.MeshBackend = "mock"
+		if mutate != nil {
+			mutate(cfg)
+		}
+	})
 	if status := env.login(t, initialPassword); status != http.StatusOK {
 		t.Fatalf("login = %d", status)
 	}
@@ -366,7 +411,7 @@ func TestXiaomiPowerValidationAndMockBackend(t *testing.T) {
 		t.Fatalf("device without unicast = %d %s", status, body)
 	}
 
-	// The default opener refuses the mock GPIO backend instead of touching D-Bus.
+	// --mesh-backend mock 拒绝 Mesh 控制，避免单测触碰系统 D-Bus。
 	status, body = env.do(t, http.MethodPut, "/api/xiaomi/devices/"+testXiaomiDevice+"/power", map[string]any{"power": true})
 	if status != http.StatusServiceUnavailable || !bytes.Contains(body, []byte("mesh_unavailable")) {
 		t.Fatalf("mock backend power = %d %s", status, body)
@@ -472,5 +517,80 @@ func TestXiaomiNewAccountResetsMesh(t *testing.T) {
 	}
 	if state := env.store.Xiaomi(); state.Keys == nil || state.Keys.Imported {
 		t.Fatalf("new keys must start unimported: %+v", state.Keys)
+	}
+}
+
+// TestXiaomiPowerWaitsForDeviceReport 校验控制结果以设备回报为准。
+func TestXiaomiPowerWaitsForDeviceReport(t *testing.T) {
+	env := newXiaomiEnv(t)
+	seedXiaomiLogin(t, env)
+	mesh := &fakeMesh{deliver: true}
+	env.srv.cfg.XiaomiMesh = func() (MeshController, error) { return mesh, nil }
+
+	status, body := env.do(t, http.MethodPut, "/api/xiaomi/devices/"+testXiaomiDevice+"/power", map[string]any{"power": true})
+	if status != http.StatusOK || !bytes.Contains(body, []byte(`"confirmed":true`)) {
+		t.Fatalf("power = %d %s", status, body)
+	}
+	state := env.store.Xiaomi()
+	if state.Devices[0].On == nil || !*state.Devices[0].On {
+		t.Fatalf("device state = %+v, want confirmed on", state.Devices[0])
+	}
+}
+
+// TestXiaomiPowerReportsDeviceState 校验设备回报与请求不一致时以回报为准。
+func TestXiaomiPowerReportsDeviceState(t *testing.T) {
+	env := newXiaomiEnv(t)
+	seedXiaomiLogin(t, env)
+	reported := false
+	mesh := &fakeMesh{deliver: true, reportOn: &reported}
+	env.srv.cfg.XiaomiMesh = func() (MeshController, error) { return mesh, nil }
+
+	status, body := env.do(t, http.MethodPut, "/api/xiaomi/devices/"+testXiaomiDevice+"/power", map[string]any{"power": true})
+	if status != http.StatusOK || !bytes.Contains(body, []byte(`"power":false`)) {
+		t.Fatalf("power = %d %s, want the device reported state", status, body)
+	}
+	state := env.store.Xiaomi()
+	if state.Devices[0].On == nil || *state.Devices[0].On {
+		t.Fatalf("device state = %+v, want reported off", state.Devices[0])
+	}
+}
+
+// TestXiaomiPowerUnconfirmedFallsBack 校验设备不回报时仍保持可用，但标记未确认。
+func TestXiaomiPowerUnconfirmedFallsBack(t *testing.T) {
+	env := newXiaomiEnv(t)
+	seedXiaomiLogin(t, env)
+	mesh := &fakeMesh{}
+	env.srv.cfg.XiaomiMesh = func() (MeshController, error) { return mesh, nil }
+
+	status, body := env.do(t, http.MethodPut, "/api/xiaomi/devices/"+testXiaomiDevice+"/power", map[string]any{"power": true})
+	if status != http.StatusOK || !bytes.Contains(body, []byte(`"confirmed":false`)) {
+		t.Fatalf("unconfirmed power = %d %s", status, body)
+	}
+	state := env.store.Xiaomi()
+	if state.Devices[0].On == nil || !*state.Devices[0].On {
+		t.Fatalf("device state = %+v, want the requested fallback state", state.Devices[0])
+	}
+}
+
+// TestXiaomiRefreshReadsReportedStates 校验手工刷新会把设备回报写回存储。
+func TestXiaomiRefreshReadsReportedStates(t *testing.T) {
+	env := newXiaomiEnv(t)
+	seedXiaomiLogin(t, env)
+	mesh := &fakeMesh{deliver: true, reportFor: map[uint16]bool{0x0104: true}}
+	env.srv.cfg.XiaomiMesh = func() (MeshController, error) { return mesh, nil }
+
+	status, body := env.do(t, http.MethodPost, "/api/xiaomi/devices/refresh", map[string]any{})
+	if status != http.StatusOK {
+		t.Fatalf("refresh = %d %s", status, body)
+	}
+	if !bytes.Contains(body, []byte(`"unanswered":[]`)) {
+		t.Fatalf("refresh body = %s, want no unanswered devices", body)
+	}
+	state := env.store.Xiaomi()
+	if state.Devices[0].On == nil || !*state.Devices[0].On {
+		t.Fatalf("device state = %+v, want reported on", state.Devices[0])
+	}
+	if len(mesh.requested) == 0 || mesh.requested[0] != 0x0104 {
+		t.Fatalf("requested unicasts = %v", mesh.requested)
 	}
 }

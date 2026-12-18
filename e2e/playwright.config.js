@@ -15,7 +15,7 @@ export default defineConfig({
   workers: 1,
   use,
   webServer: {
-    command: 'rm -rf .tmp && ../bin/pi-panel serve --backend mock --listen 127.0.0.1:18090 --data-dir .tmp',
+    command: 'rm -rf .tmp && ../bin/pi-panel serve --backend mock --mesh-backend mock --listen 127.0.0.1:18090 --data-dir .tmp',
     url: 'http://127.0.0.1:18090/api/health',
     reuseExistingServer: false,
     timeout: 30000
