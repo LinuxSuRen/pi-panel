@@ -251,3 +251,13 @@ func waitMeshSetup(t *testing.T, env *testEnv, want string) meshStatusResponse {
 	t.Fatalf("mesh setup never reached %q", want)
 	return meshStatusResponse{}
 }
+
+func TestDefaultMeshOpenerHonoursMockBackend(t *testing.T) {
+	opener := defaultMeshOpener(Config{MeshBackend: "mock"})
+	if opener == nil {
+		t.Fatal("opener is nil")
+	}
+	if _, err := opener(); !errors.Is(err, errMeshMockBackend) {
+		t.Fatalf("err = %v, want errMeshMockBackend", err)
+	}
+}

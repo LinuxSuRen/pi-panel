@@ -52,7 +52,7 @@ pi-panel 是一个**单二进制**的树莓派设备管理面板。Go 后端直�
 | 单点登录 | 可选接入 [home-gate](https://github.com/LinuxSuRen/home-gate)：授权码 + PKCE、JWKS/EdDSA 校验、单点登出；本地密码登录保留为兜底 |
 | MCP | 内置 Streamable HTTP MCP 服务（`/mcp`）：查询与切换电子开关、临时开启、读取 DS18B20、发现 1-Wire 设备、查看系统状态；Bearer Token 鉴权 |
 | 移动端 | 320px 宽度起可用，手机浏览器可直接操作 |
-| 开发模式 | `--backend mock` 在 macOS / Windows / 无 GPIO 环境运行完整 UI |
+| 开发模式 | `--backend mock` 在 macOS / Windows / 无 GPIO 环境运行完整 UI；GPIO 用模拟后端时仍会连真实 `bluetooth-mesh`，需要完全隔离 D-Bus 时加 `--mesh-backend mock` |
 
 **电平语义**：默认为「高电平开启」，开关「开」= 输出 3.3V 高电平，「关」= 输出 0V 低电平（推挽输出），不是高阻态。引脚设置中可改为「低电平开启（反相）」，此时「开」= 0V、「关」= 3.3V；API 始终读写物理电平。
 
@@ -377,6 +377,7 @@ pi-panel version
 | `--listen` | `:8090` | HTTP 监听地址 |
 | `--data-dir` | `./data` | 数据目录，保存管理员、GPIO 状态、传感器、定时任务与系统设置 |
 | `--backend` | `auto` | `auto`/`native` 使用 `/dev/gpiochip0`；`mock` 使用内存模拟 |
+| `--mesh-backend` | `auto` | `auto`/`real` 使用本机 `bluetooth-mesh` 服务；`mock` 不访问 D-Bus（与 GPIO 后端无关） |
 | `--chip` | `gpiochip0` | GPIO 字符设备名称 |
 | `--debug` | `false` | 输出调试日志 |
 | `--mcp` | `true` | 启用 MCP 服务（Streamable HTTP，位于 `/mcp`）；`--mcp=false` 关闭 |

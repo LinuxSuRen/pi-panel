@@ -42,6 +42,7 @@ type serveOptions struct {
 	mcpToken    string
 	meshState   string
 	meshUnicast string
+	meshBackend string
 	sso         ssoOptions
 }
 
@@ -75,6 +76,7 @@ func newServeCmd(info BuildInfo) *cobra.Command {
 	flags.StringVar(&opts.mcpToken, "mcp-token", envOrDefault("PI_PANEL_MCP_TOKEN", ""), "MCP 访问令牌；留空时自动生成并保存到数据目录")
 	flags.StringVar(&opts.meshState, "mesh-state", envOrDefault("PI_PANEL_MESH_STATE", ""), "BLE Mesh 节点状态文件路径，重启后复用同一节点；留空表示不持久化")
 	flags.StringVar(&opts.meshUnicast, "mesh-unicast", envOrDefault("PI_PANEL_MESH_UNICAST", "0x0100"), "面板节点在蓝牙 Mesh 网络中的 unicast 地址（0x0001-0x7FFF）")
+	flags.StringVar(&opts.meshBackend, "mesh-backend", envOrDefault("PI_PANEL_MESH_BACKEND", "auto"), "蓝牙 Mesh 后端：auto、real 或 mock；mock 不访问系统 D-Bus，与 GPIO 后端无关")
 	flags.StringVar(&opts.sso.issuer, "sso-issuer", envOrDefault("PI_PANEL_SSO_ISSUER", ""), "home-gate 的 issuer 地址，例如 http://raspberrypi.local")
 	flags.StringVar(&opts.sso.clientID, "sso-client-id", envOrDefault("PI_PANEL_SSO_CLIENT_ID", ""), "OIDC 客户端 ID")
 	flags.StringVar(&opts.sso.clientSecret, "sso-client-secret", envOrDefault("PI_PANEL_SSO_CLIENT_SECRET", ""), "OIDC 客户端密钥，建议用环境变量提供")
@@ -173,10 +175,14 @@ func runServe(ctx context.Context, info BuildInfo, opts *serveOptions) error {
 	if err != nil {
 		return err
 	}
+	meshBackend, err := parseMeshBackend(opts.meshBackend)
+	if err != nil {
+		return err
+	}
 	// The mock backend reports a fixed, Debian-like mesh host so demos and e2e
 	// runs never depend on the BlueZ packages of the machine running them.
 	var meshSetup server.MeshSetup
-	if opts.backend == "mock" {
+	if meshBackend == "mock" {
 		meshSetup = meshsetup.NewMock()
 	}
 
@@ -198,6 +204,7 @@ func runServe(ctx context.Context, info BuildInfo, opts *serveOptions) error {
 		PowerAction:   powerAction,
 		MeshStatePath: opts.meshState,
 		MeshUnicast:   meshUnicast,
+		MeshBackend:   meshBackend,
 		MeshSetup:     meshSetup,
 		MCPToken:      mcpToken,
 		StartedAt:     time.Now(),
@@ -331,6 +338,20 @@ func configureSSO(ctx context.Context, opts ssoOptions) (*sso.Client, error) {
 	}
 	slog.Info("已启用 home-gate 单点登录", "issuer", opts.issuer, "client_id", opts.clientID)
 	return client, nil
+}
+
+// parseMeshBackend validates --mesh-backend. GPIO and Bluetooth Mesh are
+// independent backends: a machine without /dev/gpiochip* still uses the real
+// bluetooth-mesh daemon, and CI can force the mock one to stay off D-Bus.
+func parseMeshBackend(value string) (string, error) {
+	switch backend := strings.TrimSpace(value); backend {
+	case "", "auto", "real":
+		return "auto", nil
+	case "mock":
+		return "mock", nil
+	default:
+		return "", fmt.Errorf("未知的蓝牙 Mesh 后端 %q，可选 auto、real、mock", value)
+	}
 }
 
 func openController(backend, chip string) (gpio.Controller, error) {

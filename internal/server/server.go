@@ -77,6 +77,10 @@ type Config struct {
 	// XiaomiMesh lazily opens the BlueZ Mesh client. Nil uses the real client
 	// unless the GPIO backend is mock.
 	XiaomiMesh func() (MeshController, error)
+	// MeshBackend selects the Bluetooth Mesh client: "mock" never touches
+	// D-Bus, anything else uses the real BlueZ mesh daemon. It is independent
+	// of the GPIO backend.
+	MeshBackend string
 	// MeshSetup inspects and repairs the host Bluetooth Mesh service. Nil uses
 	// the real host probe.
 	MeshSetup MeshSetup

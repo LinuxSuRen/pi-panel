@@ -44,8 +44,9 @@ var (
 	// errMeshUnavailable means the local BlueZ Mesh node could not be opened or
 	// the extracted network could not be imported.
 	errMeshUnavailable = errors.New("蓝牙 Mesh 不可用")
-	// errMeshMockBackend is returned when the panel runs with --backend mock.
-	errMeshMockBackend = errors.New("mock 后端不支持蓝牙 Mesh 控制")
+	// errMeshMockBackend is returned when the panel runs with
+	// --mesh-backend mock.
+	errMeshMockBackend = errors.New("蓝牙 Mesh 后端被设为 mock")
 	// errMeshControlFailed means the on/off PDU could not be sent.
 	errMeshControlFailed = errors.New("蓝牙 Mesh 控制失败")
 )
@@ -124,9 +125,12 @@ func (s *xiaomiLoginSession) poll(ctx context.Context) (xiaomi.PollResult, error
 }
 
 // defaultMeshOpener returns the lazy BlueZ Mesh factory used in production.
+//
+// The GPIO backend must not decide this: a developer machine without a GPIO
+// chip still runs the real bluetooth-mesh daemon, and only --mesh-backend mock
+// opts out of D-Bus (tests, CI, demos).
 func defaultMeshOpener(cfg Config) func() (MeshController, error) {
-	if cfg.GPIO.Name() == "mock" {
-		// The mock backend exists for development and CI: never touch D-Bus.
+	if cfg.MeshBackend == "mock" {
 		return func() (MeshController, error) { return nil, errMeshMockBackend }
 	}
 	return func() (MeshController, error) {
