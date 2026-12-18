@@ -27,6 +27,7 @@ import (
 	"github.com/LinuxSuRen/pi-panel/internal/board"
 	"github.com/LinuxSuRen/pi-panel/internal/gpio"
 	"github.com/LinuxSuRen/pi-panel/internal/mcpserver"
+	"github.com/LinuxSuRen/pi-panel/internal/meshsetup"
 	"github.com/LinuxSuRen/pi-panel/internal/sensor"
 	"github.com/LinuxSuRen/pi-panel/internal/settings"
 	"github.com/LinuxSuRen/pi-panel/internal/sso"
@@ -76,6 +77,9 @@ type Config struct {
 	// XiaomiMesh lazily opens the BlueZ Mesh client. Nil uses the real client
 	// unless the GPIO backend is mock.
 	XiaomiMesh func() (MeshController, error)
+	// MeshSetup inspects and repairs the host Bluetooth Mesh service. Nil uses
+	// the real host probe.
+	MeshSetup MeshSetup
 	// MeshStatePath is the optional BlueZ node state file used to reuse a node
 	// after a restart.
 	MeshStatePath string
@@ -126,6 +130,8 @@ type Server struct {
 	xiaomiMeshMu        sync.Mutex
 	xiaomiMesh          MeshController
 	xiaomiMeshReady     bool
+	meshSetupMu         sync.Mutex
+	meshSetupJob        meshSetupState
 }
 
 // New validates cfg and registers every route.
@@ -173,6 +179,9 @@ func New(cfg Config) (*Server, error) {
 	}
 	if cfg.XiaomiMesh == nil {
 		cfg.XiaomiMesh = defaultMeshOpener(cfg)
+	}
+	if cfg.MeshSetup == nil {
+		cfg.MeshSetup = meshsetup.NewProbe()
 	}
 	s := &Server{
 		cfg:     cfg,
@@ -258,6 +267,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/xiaomi/devices", s.requireAuth(s.handleXiaomiDevices))
 	s.mux.HandleFunc("PUT /api/xiaomi/devices/{id}/power", s.requireAuth(s.handleXiaomiPower))
 	s.mux.HandleFunc("GET /api/xiaomi/status", s.requireAuth(s.handleXiaomiStatus))
+	s.mux.HandleFunc("GET /api/bluetooth/mesh/status", s.requireAuth(s.handleMeshStatus))
+	s.mux.HandleFunc("POST /api/bluetooth/mesh/setup", s.requireAuth(s.handleMeshSetup))
 	s.mux.HandleFunc("GET /api/gpios", s.requireAuth(s.handleListGPIO))
 	s.mux.HandleFunc("PUT /api/gpios/{pin}", s.requireAuth(s.handleSetPinConfig))
 	s.mux.HandleFunc("PUT /api/gpios/{pin}/level", s.requireAuth(s.handleSetLevel))

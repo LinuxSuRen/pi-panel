@@ -19,6 +19,7 @@ import (
 	"github.com/LinuxSuRen/pi-panel/internal/board"
 	"github.com/LinuxSuRen/pi-panel/internal/gpio"
 	"github.com/LinuxSuRen/pi-panel/internal/mcpserver"
+	"github.com/LinuxSuRen/pi-panel/internal/meshsetup"
 	"github.com/LinuxSuRen/pi-panel/internal/scheduler"
 	"github.com/LinuxSuRen/pi-panel/internal/sensor"
 	"github.com/LinuxSuRen/pi-panel/internal/server"
@@ -172,6 +173,12 @@ func runServe(ctx context.Context, info BuildInfo, opts *serveOptions) error {
 	if err != nil {
 		return err
 	}
+	// The mock backend reports a fixed, Debian-like mesh host so demos and e2e
+	// runs never depend on the BlueZ packages of the machine running them.
+	var meshSetup server.MeshSetup
+	if opts.backend == "mock" {
+		meshSetup = meshsetup.NewMock()
+	}
 
 	srv, err := server.New(server.Config{
 		Store:         st,
@@ -191,6 +198,7 @@ func runServe(ctx context.Context, info BuildInfo, opts *serveOptions) error {
 		PowerAction:   powerAction,
 		MeshStatePath: opts.meshState,
 		MeshUnicast:   meshUnicast,
+		MeshSetup:     meshSetup,
 		MCPToken:      mcpToken,
 		StartedAt:     time.Now(),
 	})

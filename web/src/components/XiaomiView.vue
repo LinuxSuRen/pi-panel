@@ -4,6 +4,7 @@ import {
   getXiaomiStatus, listXiaomiDevices, pollXiaomiLogin, setXiaomiPower, startXiaomiLogin
 } from '../api'
 import { notify } from '../toast'
+import MeshSetupDialog from './MeshSetupDialog.vue'
 
 const emit = defineEmits(['auth-error'])
 const devices = ref([])
@@ -14,6 +15,7 @@ const loginState = ref('idle')
 const loginMessage = ref('')
 const pending = ref({})
 const error = ref('')
+const meshDialogOpen = ref(false)
 let pollTimer = null
 let disposed = false
 
@@ -34,7 +36,21 @@ function showError(err) {
   emit('auth-error', err)
   if (err.code === 'unauthorized' || err.code === 'password_change_required') return
   error.value = err.message
+  if (err.code === 'mesh_unavailable') {
+    // 「Mesh 服务不可用」先给诊断和修复入口，比一条 toast 有用。
+    meshDialogOpen.value = true
+    return
+  }
   notify(err.message, 'error')
+}
+
+function openMeshDialog() {
+  meshDialogOpen.value = true
+}
+
+function onMeshReady() {
+  notify('蓝牙 Mesh 服务已就绪')
+  load()
 }
 
 async function load() {
@@ -252,6 +268,18 @@ onBeforeUnmount(() => {
           <dd>{{ deviceCount }}</dd>
         </div>
       </dl>
+
+      <div class="mesh-env">
+        <div>
+          <strong>蓝牙 Mesh 环境</strong>
+          <p class="muted">
+            开关指令通过本机 bluetooth-mesh 服务发送。遇到「Mesh 服务不可用」时，可以先检查本机是否支持 Mesh。
+          </p>
+        </div>
+        <button class="btn btn--ghost btn--sm" type="button" @click="openMeshDialog">
+          检查 Mesh 环境
+        </button>
+      </div>
     </section>
 
     <section class="panel-card">
@@ -296,6 +324,13 @@ onBeforeUnmount(() => {
         </article>
       </div>
     </section>
+
+    <MeshSetupDialog
+      v-if="meshDialogOpen"
+      @close="meshDialogOpen = false"
+      @auth-error="showError"
+      @ready="onMeshReady"
+    />
   </div>
 </template>
 
@@ -347,5 +382,23 @@ onBeforeUnmount(() => {
 .xiaomi-status dd {
   margin: 4px 0 0;
   font-weight: 600;
+}
+
+.mesh-env {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 14px;
+  padding: 12px 14px;
+  border: 1px dashed var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-panel-2);
+}
+
+.mesh-env p {
+  margin: 4px 0 0;
+  font-size: 13px;
 }
 </style>
