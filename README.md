@@ -378,6 +378,7 @@ pi-panel version
 | `--data-dir` | `./data` | 数据目录，保存管理员、GPIO 状态、传感器、定时任务与系统设置 |
 | `--backend` | `auto` | `auto`/`native` 使用 `/dev/gpiochip0`；`mock` 使用内存模拟 |
 | `--mesh-backend` | `auto` | `auto`/`real` 使用本机 `bluetooth-mesh` 服务；`mock` 不访问 D-Bus（与 GPIO 后端无关） |
+| `--mesh-state` | `<data-dir>/mesh-state.json` | 面板节点的 UUID 与 token；删除后下次控制会重新导入一个新节点 |
 | `--chip` | `gpiochip0` | GPIO 字符设备名称 |
 | `--debug` | `false` | 输出调试日志 |
 | `--mcp` | `true` | 启用 MCP 服务（Streamable HTTP，位于 `/mcp`）；`--mcp=false` 关闭 |

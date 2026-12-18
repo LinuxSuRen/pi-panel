@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
@@ -179,6 +180,12 @@ func runServe(ctx context.Context, info BuildInfo, opts *serveOptions) error {
 	if err != nil {
 		return err
 	}
+	// 面板节点 token 默认落在数据目录：同一个安装重启后直接 Attach 原节点，
+	// 不再因为重复 Import 拿到 AlreadyExists。
+	meshStatePath := strings.TrimSpace(opts.meshState)
+	if meshStatePath == "" {
+		meshStatePath = filepath.Join(opts.dataDir, "mesh-state.json")
+	}
 	// The mock backend reports a fixed, Debian-like mesh host so demos and e2e
 	// runs never depend on the BlueZ packages of the machine running them.
 	var meshSetup server.MeshSetup
@@ -202,7 +209,7 @@ func runServe(ctx context.Context, info BuildInfo, opts *serveOptions) error {
 		ThermalStatus: thermalMonitorStatus(thermalMonitor),
 		OneWire:       oneWire,
 		PowerAction:   powerAction,
-		MeshStatePath: opts.meshState,
+		MeshStatePath: meshStatePath,
 		MeshUnicast:   meshUnicast,
 		MeshBackend:   meshBackend,
 		MeshSetup:     meshSetup,

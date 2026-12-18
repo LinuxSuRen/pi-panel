@@ -255,33 +255,35 @@ func TestSetOnOffGuards(t *testing.T) {
 	}
 }
 
-// TestMeshStateRoundTrip 校验可选状态文件的读写。
+// TestMeshStateRoundTrip 校验可选状态文件里 UUID 与 token 的读写。
 func TestMeshStateRoundTrip(t *testing.T) {
 	path := t.TempDir() + "/mesh-state.json"
 	t.Setenv(meshStateEnv, path)
 
-	m := &BlueZMesh{token: 0x1122334455667788}
-	if _, ok := m.loadToken(); ok {
-		t.Fatal("状态文件不存在时 loadToken 应返回 false")
+	m := &BlueZMesh{token: 0x1122334455667788, deviceUUID: [16]byte{1, 2, 3}}
+	if _, ok := loadMeshState(); ok {
+		t.Fatal("状态文件不存在时 loadMeshState 应返回 false")
 	}
 
 	m.saveToken()
-	token, ok := m.loadToken()
+	state, ok := loadMeshState()
 	if !ok {
-		t.Fatal("saveToken 之后 loadToken 应返回 true")
+		t.Fatal("saveToken 之后 loadMeshState 应返回 true")
 	}
-	if token != m.token {
-		t.Fatalf("token 往返后为 0x%x, want 0x%x", token, m.token)
+	if state.token != m.token {
+		t.Fatalf("token 往返后为 0x%x, want 0x%x", state.token, m.token)
+	}
+	if state.uuid != m.deviceUUID {
+		t.Fatalf("uuid 往返后为 %x, want %x", state.uuid, m.deviceUUID)
 	}
 
-	// UUID 不匹配的状态文件必须被忽略，避免串到别的节点。
-	other := &BlueZMesh{}
+	// 非法 UUID 必须被忽略，避免把节点的另一半（token）用到别的 UUID 上。
 	raw := []byte(`{"uuid":"deadbeef","token":1}`)
 	if err := os.WriteFile(path, raw, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := other.loadToken(); ok {
-		t.Fatal("UUID 不匹配时不应复用 token")
+	if _, ok := loadMeshState(); ok {
+		t.Fatal("UUID 非法时不应复用 token")
 	}
 }
 
@@ -436,4 +438,22 @@ func randomKey(t *testing.T) []byte {
 		t.Fatalf("生成随机密钥失败: %v", err)
 	}
 	return key
+}
+
+// TestNewMeshDeviceUUIDShape 校验生成的 UUID 满足 BlueZ 对标准 UUID 的要求。
+func TestNewMeshDeviceUUIDShape(t *testing.T) {
+	first := newMeshDeviceUUID()
+	second := newMeshDeviceUUID()
+	if first == second {
+		t.Fatal("两次生成的 UUID 相同")
+	}
+	if first == [16]byte{} {
+		t.Fatal("UUID 不能全为 0")
+	}
+	if version := first[6] >> 4; version != 4 {
+		t.Fatalf("UUID 版本位为 %d, want 4", version)
+	}
+	if variant := first[8] & 0xc0; variant != 0x80 {
+		t.Fatalf("UUID 变体位为 %#x, want 0x80", variant)
+	}
 }

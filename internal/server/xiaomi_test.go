@@ -110,9 +110,20 @@ func (m *fakeMesh) Close() error {
 // newXiaomiEnv returns an authenticated environment past the forced password
 // change, with a clean Mesh unicast environment.
 func newXiaomiEnv(t *testing.T) *testEnv {
+	return newXiaomiEnvWithConfig(t, nil)
+}
+
+// newXiaomiEnvWithConfig 默认把 Mesh 后端设为 mock：单元测试不允许访问系统
+// D-Bus，需要真实路径的用例自己注入 XiaomiMesh 或改这个开关。
+func newXiaomiEnvWithConfig(t *testing.T, mutate func(*Config)) *testEnv {
 	t.Helper()
 	t.Setenv(meshUnicastEnv, "")
-	env := newTestEnv(t)
+	env := newTestEnvWithConfig(t, noopOneWire{}, nil, func(cfg *Config) {
+		cfg.MeshBackend = "mock"
+		if mutate != nil {
+			mutate(cfg)
+		}
+	})
 	if status := env.login(t, initialPassword); status != http.StatusOK {
 		t.Fatalf("login = %d", status)
 	}
@@ -366,7 +377,7 @@ func TestXiaomiPowerValidationAndMockBackend(t *testing.T) {
 		t.Fatalf("device without unicast = %d %s", status, body)
 	}
 
-	// The default opener refuses the mock GPIO backend instead of touching D-Bus.
+	// --mesh-backend mock 拒绝 Mesh 控制，避免单测触碰系统 D-Bus。
 	status, body = env.do(t, http.MethodPut, "/api/xiaomi/devices/"+testXiaomiDevice+"/power", map[string]any{"power": true})
 	if status != http.StatusServiceUnavailable || !bytes.Contains(body, []byte("mesh_unavailable")) {
 		t.Fatalf("mock backend power = %d %s", status, body)

@@ -1,7 +1,8 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import {
-  getXiaomiStatus, listXiaomiDevices, pollXiaomiLogin, setXiaomiPower, startXiaomiLogin
+  getMeshStatus, getXiaomiStatus, listXiaomiDevices, pollXiaomiLogin, setXiaomiPower,
+  startXiaomiLogin
 } from '../api'
 import { notify } from '../toast'
 import MeshSetupDialog from './MeshSetupDialog.vue'
@@ -37,11 +38,25 @@ function showError(err) {
   if (err.code === 'unauthorized' || err.code === 'password_change_required') return
   error.value = err.message
   if (err.code === 'mesh_unavailable') {
-    // 「Mesh 服务不可用」先给诊断和修复入口，比一条 toast 有用。
-    meshDialogOpen.value = true
+    openMeshDiagnosis(err)
     return
   }
   notify(err.message, 'error')
+}
+
+// openMeshDiagnosis 只在宿主机确实缺少 Mesh 能力时打开环境检查窗口；
+// 环境本身正常时（例如节点 token 冲突、设备离线）不应该把用户引到安装页。
+async function openMeshDiagnosis(err) {
+  try {
+    const host = await getMeshStatus()
+    if (host?.available) {
+      notify(`${err.message}；本机 Mesh 服务正常，请查看服务端日志后重试`, 'error')
+      return
+    }
+  } catch {
+    // 状态读不到时仍然打开检查窗口，至少能显示已知原因。
+  }
+  meshDialogOpen.value = true
 }
 
 function openMeshDialog() {

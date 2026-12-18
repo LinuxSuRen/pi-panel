@@ -41,6 +41,7 @@ package xiaomi
 
 import (
 	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -97,14 +98,34 @@ const (
 	meshModelGenOnOffCli  = uint16(0x0005)
 )
 
-// meshDeviceUUID 是本地面板节点在网络中的设备 UUID。
+// meshDeviceUUID 曾是一个固定常量。Import 以 UUID 为唯一键，两个安装如果共用
+// UUID，第二个安装只会拿到 AlreadyExists，且没有 token 就无法附着，只能让管理员
+// 手工清理 daemon 的节点目录。
 //
-// 固定值而不是每次随机：Import 以 UUID 为唯一键，随机 UUID 会让进程每次重启都在
-// /var/lib/bluetooth-mesh/ 下留一个孤儿节点。固定 UUID 下重复 Import 会得到
-// AlreadyExists，配合 PI_PANEL_MESH_STATE 里的 token 就能复用原节点。
-var meshDeviceUUID = [16]byte{
-	0x5f, 0x1b, 0x0a, 0x3c, 0x9d, 0x2e, 0x4c, 0x47,
-	0x8a, 0x55, 0x0d, 0x1e, 0x2f, 0x3a, 0x4b, 0x5c,
+// 现在改成"每次安装随机生成并和 token 一起写进状态文件"：同一个安装重启后 UUID
+// 不变、直接 Attach；不同安装互不冲突；状态文件丢失时获得新 UUID 重新 Import，
+// 不会再被旧 UUID 的孤儿节点卡死。
+func newMeshDeviceUUID() [16]byte {
+	var uuid [16]byte
+	var zero [16]byte
+	for {
+		if _, err := rand.Read(uuid[:]); err != nil {
+			// 取不到随机数时退化为时间值：同一进程内仍然唯一即可。
+			now := uint64(time.Now().UnixNano())
+			for i := 0; i < 8; i++ {
+				uuid[i] = byte(now >> (8 * i))
+			}
+		}
+		if uuid == zero {
+			continue
+		}
+		// BlueZ 要求标准的 UUID 形态，随机字节会被直接拒绝
+		// （org.bluez.mesh.Error.InvalidArgs: Bad device UUID）：
+		// 版本位固定为 4，变体位固定为 RFC 4122。
+		uuid[6] = (uuid[6] & 0x0f) | 0x40
+		uuid[8] = (uuid[8] & 0x3f) | 0x80
+		return uuid
+	}
 }
 
 // meshModel 是 Element1.Models 里的一项：a(qa{sv})。
@@ -145,6 +166,7 @@ type BlueZMesh struct {
 	imported    bool
 	closed      bool
 	token       uint64
+	deviceUUID  [16]byte
 	unicast     uint16
 	devKey      []byte
 	nodePath    dbus.ObjectPath
@@ -194,7 +216,13 @@ func OpenBlueZMesh() (*BlueZMesh, error) {
 		app:         &meshApplication{joinCh: make(chan meshJoinResult, 1), models: models, index: 0},
 		ele:         &meshElement{index: 0, models: models},
 		elementPath: meshPrimaryElement,
+		deviceUUID:  newMeshDeviceUUID(),
 		tid:         uint32(time.Now().UnixNano() & 0xff),
+	}
+	// 状态文件里的 UUID 与 token 必须成对复用；旧版本写入的固定 UUID 同样适用。
+	if state, ok := loadMeshState(); ok {
+		m.deviceUUID = state.uuid
+		m.token = state.token
 	}
 	if err := m.exportApplication(); err != nil {
 		conn.Close()
@@ -366,11 +394,6 @@ func (m *BlueZMesh) ImportNetwork(netKey, appKey []byte, ivIndex uint32, unicast
 	}
 
 	// 复用已持有的 token：既覆盖进程内失败重试，也覆盖重启后状态文件里的 token。
-	if m.token == 0 {
-		if token, ok := m.loadToken(); ok {
-			m.token = token
-		}
-	}
 	if m.token != 0 {
 		if err := m.attachLocked(m.token); err != nil {
 			// token 已失效（节点被 Leave 掉），清空后走 Import 重建。
@@ -414,7 +437,7 @@ func (m *BlueZMesh) importNodeLocked(netKey []byte, ivIndex uint32, unicast uint
 
 	nwk := m.conn.Object(meshServiceName, meshNetworkPath)
 	call := nwk.Call(meshNetworkIface+".Import", 0,
-		meshAppRoot, meshDeviceUUID[:], devKey, netKey,
+		meshAppRoot, m.deviceUUID[:], devKey, netKey,
 		meshPrimaryNetIndex, map[string]dbus.Variant{}, ivIndex, unicast)
 	if call.Err != nil {
 		return meshCallError("导入网络", call.Err, unicast)
@@ -433,6 +456,8 @@ func (m *BlueZMesh) importNodeLocked(netKey []byte, ivIndex uint32, unicast uint
 	if err := m.attachLocked(m.token); err != nil {
 		return err
 	}
+	// 节点一旦创建成功就立即落盘 token：后续导入密钥失败也能在下次附着而非重建。
+	m.saveToken()
 	return nil
 }
 
@@ -662,29 +687,38 @@ func (m *BlueZMesh) leave() error {
 	return nil
 }
 
-// meshState 是可选状态文件的内容。
+// meshState 是状态文件的内容：安装级 UUID 与节点 token。
 type meshState struct {
 	UUID  string `json:"uuid"`
 	Token uint64 `json:"token"`
 }
 
-func (m *BlueZMesh) loadToken() (uint64, bool) {
+type meshStateData struct {
+	uuid  [16]byte
+	token uint64
+}
+
+func loadMeshState() (meshStateData, bool) {
 	path := strings.TrimSpace(os.Getenv(meshStateEnv))
 	if path == "" {
-		return 0, false
+		return meshStateData{}, false
 	}
 	raw, err := os.ReadFile(path)
 	if err != nil {
-		return 0, false
+		return meshStateData{}, false
 	}
 	var st meshState
 	if err := json.Unmarshal(raw, &st); err != nil {
-		return 0, false
+		return meshStateData{}, false
 	}
-	if st.UUID != fmt.Sprintf("%x", meshDeviceUUID) || st.Token == 0 {
-		return 0, false
+	uuid, err := hex.DecodeString(st.UUID)
+	if err != nil || len(uuid) != 16 || st.Token == 0 {
+		return meshStateData{}, false
 	}
-	return st.Token, true
+	var state meshStateData
+	copy(state.uuid[:], uuid)
+	state.token = st.Token
+	return state, true
 }
 
 func (m *BlueZMesh) saveToken() {
@@ -692,7 +726,7 @@ func (m *BlueZMesh) saveToken() {
 	if path == "" || m.token == 0 {
 		return
 	}
-	raw, err := json.Marshal(meshState{UUID: fmt.Sprintf("%x", meshDeviceUUID), Token: m.token})
+	raw, err := json.Marshal(meshState{UUID: hex.EncodeToString(m.deviceUUID[:]), Token: m.token})
 	if err != nil {
 		return
 	}
@@ -746,7 +780,7 @@ func meshCallError(op string, err error, unicast uint16) error {
 	case "NotFound":
 		hint = "节点不存在或 token 无效"
 	case "AlreadyExists":
-		hint = "本地已存在同一 UUID 的节点"
+		hint = "本地已存在同一 UUID 的节点；若它是之前没有持久化 token 留下的孤儿节点，需要在 /var/lib/bluetooth/mesh 下删除后重试"
 	case "NotAuthorized":
 		hint = "节点已被其他进程附着，或该连接不再持有节点"
 	case "Busy":

@@ -22,7 +22,7 @@ const meshStatus = {
   setup: { state: 'idle' }
 }
 
-async function mockPanel(page, { devices = [], powerError = null } = {}) {
+async function mockPanel(page, { devices = [], powerError = null, hostStatus = meshStatus } = {}) {
   await page.route('**/api/**', route => {
     const path = new URL(route.request().url()).pathname
     const method = route.request().method()
@@ -32,7 +32,7 @@ async function mockPanel(page, { devices = [], powerError = null } = {}) {
     else if (path === '/api/gpios') data = []
     else if (path === '/api/xiaomi/devices') data = devices
     else if (path === '/api/xiaomi/status') data = { devices_count: devices.length, keys_imported: devices.length > 0 }
-    else if (path === '/api/bluetooth/mesh/status') data = meshStatus
+    else if (path === '/api/bluetooth/mesh/status') data = hostStatus
     else if (path.endsWith('/power') && method === 'PUT') {
       if (powerError) {
         return route.fulfill({ status: 503, json: { error: { code: powerError } } })
@@ -80,4 +80,28 @@ test('opens the Mesh check dialog when a control request reports mesh_unavailabl
   const dialog = page.getByRole('dialog')
   await expect(dialog).toContainText('蓝牙 Mesh 环境检查')
   await expect(dialog).toContainText('bluetooth-meshd')
+})
+
+test('keeps the Mesh dialog closed when the host is healthy and only control failed', async ({ page }) => {
+  await mockPanel(page, {
+    devices: [{ did: 'plug-1', name: '客厅插座', model: 'mijia.plug', has_unicast: true, unicast: 256, on: false }],
+    powerError: 'mesh_unavailable',
+    hostStatus: {
+      ...meshStatus,
+      available: true,
+      reason: 'ok',
+      detail: '蓝牙 Mesh 服务可用。',
+      meshd_installed: true,
+      service_unit_installed: true,
+      service_active: true,
+      crypto_available: true,
+      commands: []
+    }
+  })
+  await openXiaomi(page)
+
+  const plug = page.locator('article').filter({ hasText: '客厅插座' })
+  await plug.getByRole('switch').click()
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await expect(page.getByText('本机 Mesh 服务正常')).toBeVisible()
 })
