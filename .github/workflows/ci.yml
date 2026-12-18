@@ -32,20 +32,12 @@ jobs:
         run: go test ./...
       - name: build
         run: go build ./...
-      - name: cross build armv6
-        env:
-          GOOS: linux
-          GOARCH: arm
-          GOARM: "6"
-          CGO_ENABLED: "0"
-        run: go build ./...
-      - name: cross build armv7
-        env:
-          GOOS: linux
-          GOARCH: arm
-          GOARM: "7"
-          CGO_ENABLED: "0"
-        run: go build ./...
+      # 与 .goreleaser.yaml 的 builds.goos/goarch/goarm 同源：release 用
+      # CGO_ENABLED=0 交叉编译，任何一个目标编不过都等于发布失败。
+      # darwin 在无 cgo 时走没有蓝牙后端的降级实现，因此这里的检查能挡住
+      # 「本机 macOS 开 CGO 能编、release 编不过」这类回归。
+      - name: cross build release targets
+        run: make cross-build
 
   web:
     name: Web build

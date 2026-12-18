@@ -182,7 +182,13 @@ func (n *native) scanLocked(parent context.Context, includeOther bool) ([]Candid
 				resultsMu.Unlock()
 			}
 		}
-		if frame, ok := miBeaconFromAdvertisement(r.ServiceData()); ok {
+		miData := make([]serviceData, 0, len(r.ServiceData()))
+		for _, element := range r.ServiceData() {
+			if element.UUID.Is16Bit() {
+				miData = append(miData, serviceData{uuid: element.UUID.Get16Bit(), data: element.Data})
+			}
+		}
+		if frame, ok := miBeaconFromAdvertisement(miData); ok {
 			resultsMu.Lock()
 			current := results[address]
 			current.mibeacon = frame
