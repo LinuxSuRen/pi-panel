@@ -20,3 +20,6 @@
 .DS_Store
 .idea/
 .vscode/
+
+# 本地直接 go build 的产物（make build 输出在 bin/）
+/pi-panel
