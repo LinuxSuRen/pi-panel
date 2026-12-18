@@ -1,6 +1,10 @@
 ---
 name: pi-panel
-description: Use pi-panel MCP tools to inspect and control Raspberry Pi GPIO switches, Bluetooth switches, DS18B20 sensors, and system status.
+description: >-
+  Device lookup and control rules for pi-panel MCP. GPIO switches are identified
+  by alias (no name field), Bluetooth switches by id, Mi Home BLE switches by
+  id/did. Always call list_switches first to resolve the exact identifier, then
+  get_switch or set_switch; never guess a device name or pin.
 ---
 
 # pi-panel MCP
@@ -10,20 +14,29 @@ controls real hardware; do not assume a device or operation exists.
 
 ## Switches
 
-- Start with `list_switches` to identify named GPIO switches, Bluetooth
-  switches, and Mi Home BLE Mesh switches (`xiaomi_switches`, identified by
-  `did`; `controllable=false` means no mesh address yet). GPIO pins without aliases are not listed. Bluetooth `on: null`
-  means unknown, and listed Bluetooth states are the last observed values.
-- Use `get_switch` with `name` or a BCM `pin` to read a GPIO switch. Use
-  `set_switch` with the same identifier and `on` to control it. `on` reflects
-  the device's configured polarity; `level` is the physical GPIO level.
-  Setting a switch cancels its existing temporary-off timer.
+- **Always call `list_switches` first** for any switch/device task, then match
+  the user's words against the returned list. Never guess an alias, name, id,
+  or pin before seeing the current list; if nothing matches, ask the user
+  instead of acting on or reporting a wrong device.
+- The three groups use different identifier fields. Before concluding a device
+  is missing, look up the matching field for its group:
+  - `switches[]` (GPIO): identified by `alias` and has **no `name` field**.
+  - `bluetooth_switches[]`: identified by `id`; its `name` is a display label.
+  - `xiaomi_switches[]`: identified by `id` (`did`); its `name` is a display label.
+  A GPIO switch is found only through its `alias`, never by looking for a
+  `name` field in `switches[]`.
+- Use `get_switch` with the GPIO `alias` as the `name` value (or a BCM `pin`)
+  to read a GPIO switch. Use `set_switch` with the same identifier and `on` to
+  control it. `on` reflects the device's configured polarity; `level` is the
+  physical GPIO level. Setting a switch cancels its existing temporary-off timer.
+  GPIO pins without aliases are not listed.
 - Use `set_switch_temporary` to turn a GPIO switch on for `minutes` (1–1440,
   default 10). Another temporary request replaces the existing timer.
 - Use the device `id` from `bluetooth_switches` with `get_bluetooth_switch`
   to read its current state, or with `set_bluetooth_switch` and `on` to change
-  it. Controlling an air conditioner can affect advanced settings that cannot
-  be read.
+  it. Bluetooth `on: null` means unknown, and listed Bluetooth states are the
+  last observed values. Controlling an air conditioner can affect advanced
+  settings that cannot be read.
 - Confirm ambiguous targets or potentially disruptive changes with the user.
   Report errors and unknown states rather than claiming the operation worked.
 
