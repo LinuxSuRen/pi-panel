@@ -1,5 +1,6 @@
 <script setup>
 import { computed } from 'vue'
+import AudioRoutingView from './AudioRoutingView.vue'
 
 const props = defineProps({
   board: { type: Object, default: () => ({}) },
@@ -9,7 +10,7 @@ const props = defineProps({
   gpios: { type: Array, default: () => [] }
 })
 
-defineEmits(['select'])
+defineEmits(['select', 'auth-error'])
 
 const roleLabels = {
   gpio: '可控制',
@@ -199,6 +200,7 @@ function pinLabel(pin) {
         </article>
       </div>
     </section>
+    <AudioRoutingView @auth-error="$emit('auth-error', $event)" />
 
     <div class="board-card">
       <div class="board-card__head">

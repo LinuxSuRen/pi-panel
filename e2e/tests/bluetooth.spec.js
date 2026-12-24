@@ -187,6 +187,9 @@ test('confirms a pairing code and displays headset battery', async ({ page }) =>
       data = confirmed
         ? { id: 'test-pairing', state: 'complete', device: candidate }
         : { id: 'test-pairing', state: 'pairing', device: candidate, prompt_id: 1, prompt: { kind: 'confirm', passkey: '012345' } }
+    } else if (path.endsWith('/connection')) {
+      status.connected = request.postDataJSON().connected
+      data = { connected: status.connected }
     } else if (path.endsWith('/status')) data = status
     else data = {}
     return route.fulfill({ json: { data } })
@@ -204,16 +207,61 @@ test('confirms a pairing code and displays headset battery', async ({ page }) =>
   await details.getByRole('button', { name: '关闭' }).click()
   await candidateRow.getByRole('button', { name: '配对并添加' }).click()
   await expect(page.getByText('012345')).toBeVisible()
+  await expect(page.getByRole('dialog')).toBeVisible()
   await page.getByRole('button', { name: '配对码一致' }).click()
+  const pairingDialog = page.getByRole('dialog')
+  await expect(pairingDialog).toContainText('配对完成')
+  await pairingDialog.getByRole('button', { name: '关闭' }).click()
   const device = page.locator('article').filter({ hasText: 'Headphones' })
   await expect(device.getByRole('button', { name: '读取状态' })).toBeVisible()
   await device.getByRole('button', { name: '读取状态' }).click()
   await expect(device).toContainText('电量：42%')
   await expect(device).toContainText('设备固件版本：1.4.12')
   await expect(device.getByRole('button', { name: '开启', exact: true })).toHaveCount(0)
+  await device.getByRole('button', { name: '断开' }).click()
+  await expect(device.getByRole('button', { name: '连接' })).toBeVisible()
+  await device.getByRole('button', { name: '连接' }).click()
+  await expect(device.getByRole('button', { name: '断开' })).toBeVisible()
   await page.getByRole('button', { name: '停止扫描' }).click()
   await page.getByRole('button', { name: '扫描蓝牙设备' }).click()
   await expect(page.getByText('未发现尚未添加的设备，请确认设备可发现且距离足够近后重试。')).toBeVisible()
+})
+
+test('shows a BlueZ authentication cancellation in the pairing dialog', async ({ page }) => {
+  const candidate = {
+    id: 'classic-010203040506', name: 'HUAWEI FreeClip 2', address: '010203040506',
+    mac: '010203040506', serial: '', type: 'headphones'
+  }
+  await page.route('**/api/**', route => {
+    const path = new URL(route.request().url()).pathname
+    if (path === '/api/dashboard/stream') return route.abort()
+    if (path === '/api/bluetooth/scan/stream') return scanStreamResponse(route, [candidate])
+    let data
+    if (path === '/api/me') data = { username: 'admin', must_change_password: false }
+    else if (path === '/api/gpios' || path === '/api/bluetooth/devices') data = []
+    else if (path === '/api/bluetooth/scan/start') data = { active: true, scanning: true, devices: [candidate] }
+    else if (path === '/api/bluetooth/pairings' && route.request().method() === 'POST') {
+      data = { id: 'failed-pairing', state: 'pairing', device: candidate, prompt: null }
+    } else if (path === '/api/bluetooth/pairings/failed-pairing') {
+      data = {
+        id: 'failed-pairing',
+        state: 'failed',
+        error: '蓝牙配对失败: Authentication Canceled',
+        device: candidate
+      }
+    } else data = {}
+    return route.fulfill({ json: { data } })
+  })
+
+  await page.goto('/')
+  await page.getByRole('button', { name: '蓝牙设备' }).click()
+  await page.getByRole('button', { name: '扫描蓝牙设备' }).click()
+  const candidateRow = page.locator('article').filter({ hasText: 'HUAWEI FreeClip 2' })
+  await candidateRow.getByRole('button', { name: '配对并添加' }).click()
+  const pairingDialog = page.getByRole('dialog')
+  await expect(pairingDialog).toBeVisible()
+  await expect(pairingDialog).toContainText('设备取消了配对')
+  await expect(pairingDialog).toContainText('暂时断开它与其他设备的连接')
 })
 
 test('identifies a Midea air conditioner and reports unsupported BLE pairing', async ({ page }) => {

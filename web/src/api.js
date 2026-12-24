@@ -27,7 +27,12 @@ const ERROR_MESSAGES = {
   bluetooth_invalid: '蓝牙设备信息或名称不正确',
   bluetooth_pair_required: '请先在面板中完成蓝牙配对',
   bluetooth_pair_busy: '已有蓝牙配对正在进行',
+  bluetooth_audio_unavailable: '蓝牙音频服务不可用，请安装并启动 PipeWire/WirePlumber 蓝牙音频支持后重试',
   bluetooth_failed: '蓝牙操作失败，请确认设备可用并重试',
+  audio_unavailable: '音频服务不可用，请检查 PipeWire/PulseAudio 服务和 pactl',
+  audio_device_not_found: '音频设备已不可用，请刷新设备列表后重试',
+  audio_invalid: '音频设备选择无效',
+  audio_failed: '设置默认音频设备失败，请检查音频服务日志',
   not_found: '请求的资源不存在',
   forbidden_origin: '请求来源校验失败，请刷新页面后重试',
   internal: '服务内部错误，请稍后重试',
@@ -141,6 +146,24 @@ export function setBluetoothPower(id, power) {
   return request(`/api/bluetooth/devices/${encodeURIComponent(id)}/power`, {
     method: 'PUT', body: { power }, timeout: 90000
   })
+}
+
+export function setBluetoothConnection(id, connected) {
+  return request(`/api/bluetooth/devices/${encodeURIComponent(id)}/connection`, {
+    method: 'PUT', body: { connected }, timeout: 90000
+  })
+}
+
+export function getAudioRouting() {
+  return request('/api/audio/routing')
+}
+
+export function setDefaultAudioDevice(direction, device) {
+  return request('/api/audio/routing', { method: 'PUT', body: { direction, device } })
+}
+
+export function setAudioProfile(card, profile) {
+  return request('/api/audio/profile', { method: 'PUT', body: { card, profile } })
 }
 
 export function login(username, password) {

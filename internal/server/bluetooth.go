@@ -549,6 +549,10 @@ func bluetoothErrorStatusAndCode(err error) (int, string) {
 	switch {
 	case errors.Is(err, bluetooth.ErrUnavailable):
 		return http.StatusServiceUnavailable, "bluetooth_unavailable"
+	case errors.Is(err, bluetooth.ErrAudioProfileUnavailable):
+		return http.StatusServiceUnavailable, "bluetooth_audio_unavailable"
+	case errors.Is(err, bluetooth.ErrPairRequired):
+		return http.StatusConflict, "bluetooth_pair_required"
 	case errors.Is(err, bluetooth.ErrUnsupported):
 		return http.StatusBadRequest, "bluetooth_unsupported"
 	case errors.Is(err, bluetooth.ErrUnsafeSettings):

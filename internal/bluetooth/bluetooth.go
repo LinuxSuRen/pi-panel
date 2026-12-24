@@ -11,10 +11,12 @@ import (
 )
 
 var (
-	ErrUnavailable    = errors.New("蓝牙不可用")
-	ErrNotFound       = errors.New("未找到蓝牙设备")
-	ErrUnsupported    = errors.New("不支持的风扇")
-	ErrUnsafeSettings = errors.New("空调设置无法安全还原")
+	ErrUnavailable             = errors.New("蓝牙不可用")
+	ErrNotFound                = errors.New("未找到蓝牙设备")
+	ErrUnsupported             = errors.New("不支持的风扇")
+	ErrUnsafeSettings          = errors.New("空调设置无法安全还原")
+	ErrPairRequired            = errors.New("请先完成蓝牙配对")
+	ErrAudioProfileUnavailable = errors.New("蓝牙音频配置不可用")
 )
 
 // Device is a persisted Bluetooth device identity.
@@ -67,6 +69,11 @@ type Controller interface {
 
 type ClassicController interface {
 	ClassicStatus(context.Context, Device) (ClassicStatus, error)
+}
+
+type ClassicConnectionController interface {
+	ConnectClassic(context.Context, Device) error
+	DisconnectClassic(context.Context, Device) error
 }
 
 type AdapterVersionProvider interface {

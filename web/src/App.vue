@@ -555,6 +555,7 @@ function handlePinSaved(updated) {
         :audio="(system && system.audio) || {}"
         :gpios="gpios"
         @select="focusPin"
+        @auth-error="handleAuthError"
       />
 
       <template v-else-if="view === 'gpio'">

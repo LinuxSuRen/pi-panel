@@ -841,6 +841,22 @@ code,
   flex: 1;
 }
 
+.audio-routing__grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
+  gap: 16px;
+}
+
+.audio-routing__profiles {
+  display: grid;
+  gap: 8px;
+  margin-bottom: 16px;
+}
+
+.audio-routing__backend {
+  margin-bottom: 0;
+}
+
 /* Boot and connection states */
 .splash {
   display: flex;
