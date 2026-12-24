@@ -44,6 +44,12 @@ func newTestEnvWithOneWire(t *testing.T, oneWire OneWireManager) *testEnv {
 }
 
 func newTestEnvWithHardware(t *testing.T, oneWire OneWireManager, controller bluetooth.Controller) *testEnv {
+	return newTestEnvWithConfig(t, oneWire, controller, nil)
+}
+
+// newTestEnvWithConfig builds the panel test server and lets one test adjust
+// the config before the server is created.
+func newTestEnvWithConfig(t *testing.T, oneWire OneWireManager, controller bluetooth.Controller, mutate func(*Config)) *testEnv {
 	t.Helper()
 	dir := t.TempDir()
 	st, err := store.Open(dir)
@@ -66,7 +72,7 @@ func newTestEnvWithHardware(t *testing.T, oneWire OneWireManager, controller blu
 	if !ok {
 		t.Fatal("test board revision should be recognized")
 	}
-	srv, err := New(Config{
+	cfg := Config{
 		Store:        st,
 		GPIO:         mock,
 		Sessions:     auth.NewSessions(time.Hour),
@@ -104,7 +110,11 @@ func newTestEnvWithHardware(t *testing.T, oneWire OneWireManager, controller blu
 		Bluetooth: controller,
 		MCPToken:  testMCPToken,
 		StartedAt: time.Now(),
-	})
+	}
+	if mutate != nil {
+		mutate(&cfg)
+	}
+	srv, err := New(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}

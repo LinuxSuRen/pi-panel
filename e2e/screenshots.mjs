@@ -116,6 +116,13 @@ try {
   await page.screenshot({ path: `${outputDir}/settings.png`, fullPage: true })
   await page.getByRole('button', { name: '返回面板' }).click()
 
+  // Mesh 环境检查对话框：mock 后端会给出固定的 Debian 风格诊断。
+  await page.getByRole('button', { name: '小米蓝牙', exact: true }).click()
+  await page.getByRole('button', { name: '检查 Mesh 环境' }).click()
+  await page.getByRole('heading', { name: '蓝牙 Mesh 环境检查' }).waitFor()
+  await page.screenshot({ path: `${outputDir}/mesh-setup-dialog.png` })
+  await page.getByRole('button', { name: '关闭' }).click()
+
   const mobile = await browser.newContext({
     viewport: { width: 390, height: 844 },
     deviceScaleFactor: 2,

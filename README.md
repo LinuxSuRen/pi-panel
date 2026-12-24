@@ -52,7 +52,7 @@ pi-panel 是一个**单二进制**的树莓派设备管理面板。Go 后端直�
 | 单点登录 | 可选接入 [home-gate](https://github.com/LinuxSuRen/home-gate)：授权码 + PKCE、JWKS/EdDSA 校验、单点登出；本地密码登录保留为兜底 |
 | MCP | 内置 Streamable HTTP MCP 服务（`/mcp`）：查询与切换电子开关、临时开启、读取 DS18B20、发现 1-Wire 设备、查看系统状态；Bearer Token 鉴权 |
 | 移动端 | 320px 宽度起可用，手机浏览器可直接操作 |
-| 开发模式 | `--backend mock` 在 macOS / Windows / 无 GPIO 环境运行完整 UI |
+| 开发模式 | `--backend mock` 在 macOS / Windows / 无 GPIO 环境运行完整 UI；GPIO 用模拟后端时仍会连真实 `bluetooth-mesh`，需要完全隔离 D-Bus 时加 `--mesh-backend mock` |
 
 **电平语义**：默认为「高电平开启」，开关「开」= 输出 3.3V 高电平，「关」= 输出 0V 低电平（推挽输出），不是高阻态。引脚设置中可改为「低电平开启（反相）」，此时「开」= 0V、「关」= 3.3V；API 始终读写物理电平。
 
@@ -77,6 +77,8 @@ pi-panel 是一个**单二进制**的树莓派设备管理面板。Go 后端直�
 美的风扇和空调采用 BLE 专用协议，添加时通过加密握手验证，并非系统蓝牙配对。当前支持部分美的 BLE 风扇的电源控制（设备类型 `FA`、协议类型 2 或 5），已在 macOS 和美的 AAF10MRB（类型 2）上实测；显示的疑似速度字段尚未确认对应档位或转速。部分美的空调（设备类型 `AC`）可读取和控制电源，已在一台空调上实测；其他型号未必兼容。空调控制会先读取状态并保留可识别的模式、温度、风速和扫风等设置；遇到不能安全还原的定时或高级设置时拒绝操作。部分高级设置无法读取，发送完整控制帧仍可能影响这些设置。扫描需要设备接电且处于蓝牙范围内，可能需要关闭手机上的美居 App 以释放连接。
 
 服务启动后会在后台逐个读取一次已保存蓝牙设备的状态，不会阻塞面板启动；读取失败时状态为未知，可手动重试。首页「电子开关」同时显示 GPIO 和支持开关的蓝牙设备，蓝牙显示最后一次读取或操作的状态及时间；快照不会反复连接蓝牙设备。临时开启和定时任务目前仅支持 GPIO。
+
+小米蓝牙 Mesh 设备通过本机 `bluetooth-mesh` 服务（BlueZ）控制。开关状态以设备回报为准：面板给本地 Gen OnOff Client 模型绑定 AppKey 后，设备对 `Generic OnOff Set/Get` 的 `OnOff Status` 会回写到面板存储；「小米蓝牙」页的「读取设备状态」会向每台设备发一次 `Generic OnOff Get`，只更新确实回报的设备，其余保留原值并标注「状态未确认」。设备不回报时（离线、超出 Mesh 范围），控制仍会下发并按请求值记录，同时明确提示未确认。面板在「小米蓝牙」页提供「Mesh 环境检查」：会检查本机是否为 Linux、是否有蓝牙适配器、`bluetooth-meshd` 与 `bluetooth-mesh.service` 是否安装、服务是否运行，并给出「本机能否使用 Mesh」的结论。缺少时按提示安装启用即可（Debian/Ubuntu 为 `sudo apt-get install -y bluez-meshd`，然后 `sudo systemctl enable --now bluetooth-mesh`）。面板以非 root 运行时只展示需要手动执行的命令，不会自行提权；以 root 运行时可在二次确认后自动安装，否则启动/安装失败的原因只会写进服务端日志。控制请求返回「蓝牙 Mesh 服务不可用」时，页面会自动打开该检查对话框。另外 `bluetooth-meshd` 依赖内核 AF_ALG AEAD（`algif_aead`，AES-CCM）：若系统为缓解 CVE 禁用了该模块，服务会一直停在 `activating` 且日志只有 `Mesh Crypto functions unavailable`，检查对话框会直接指出是哪个 modprobe 配置在拦截，并提示确认内核已修复对应漏洞后再放行。
 
 Linux 使用 BlueZ 系统服务及默认 `hci0` 适配器，运行用户需要访问系统 D-Bus 和蓝牙的权限；树莓派 Linux 构建已交叉编译，尚未实机验证。macOS 使用 CoreBluetooth，须在系统设置中允许面板进程访问蓝牙；macOS 源码构建须启用 CGO（`make build` 默认启用），`CGO_ENABLED=0` 时蓝牙不可用。服务端没有适配器、权限不足或蓝牙关闭时，页面会提示，其他功能仍可使用。容器部署需要额外访问宿主机 BlueZ 和系统 D-Bus，默认镜像配置未提供此访问。
 
@@ -375,6 +377,8 @@ pi-panel version
 | `--listen` | `:8090` | HTTP 监听地址 |
 | `--data-dir` | `./data` | 数据目录，保存管理员、GPIO 状态、传感器、定时任务与系统设置 |
 | `--backend` | `auto` | `auto`/`native` 使用 `/dev/gpiochip0`；`mock` 使用内存模拟 |
+| `--mesh-backend` | `auto` | `auto`/`real` 使用本机 `bluetooth-mesh` 服务；`mock` 不访问 D-Bus（与 GPIO 后端无关） |
+| `--mesh-state` | `<data-dir>/mesh-state.json` | 面板节点的 UUID 与 token；删除后下次控制会重新导入一个新节点 |
 | `--chip` | `gpiochip0` | GPIO 字符设备名称 |
 | `--debug` | `false` | 输出调试日志 |
 | `--mcp` | `true` | 启用 MCP 服务（Streamable HTTP，位于 `/mcp`）；`--mcp=false` 关闭 |

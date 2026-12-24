@@ -35,6 +35,10 @@ const ERROR_MESSAGES = {
   xiaomi_unicast_missing: '该设备缺少 Mesh 地址，暂时无法控制',
   xiaomi_failed: '小米蓝牙操作失败，请稍后重试',
   mesh_unavailable: '蓝牙 Mesh 服务不可用，请检查服务端 bluetooth-mesh 服务',
+  mesh_setup_requires_root: '面板没有 root 权限，无法自动安装；请复制提示中的命令手动执行',
+  mesh_setup_unsupported: '当前系统不支持自动安装蓝牙 Mesh 服务，请按提示手动执行',
+  mesh_setup_busy: '已有安装任务正在进行，请稍候',
+  mesh_setup_crypto_blocked: '内核的 AF_ALG AEAD 被系统配置禁用，需要管理员确认后放行',
   mesh_control_failed: '设备控制失败，请确认设备在蓝牙 Mesh 网络内',
   not_found: '请求的资源不存在',
   forbidden_origin: '请求来源校验失败，请刷新页面后重试',
@@ -155,6 +159,10 @@ export function listXiaomiDevices() {
   return request('/api/xiaomi/devices')
 }
 
+export function refreshXiaomiDevices() {
+  return request('/api/xiaomi/devices/refresh', { method: 'POST', body: {}, timeout: 60000 })
+}
+
 export function setXiaomiPower(id, power) {
   return request(`/api/xiaomi/devices/${encodeURIComponent(id)}/power`, {
     method: 'PUT', body: { power }, timeout: 60000
@@ -163,6 +171,16 @@ export function setXiaomiPower(id, power) {
 
 export function getXiaomiStatus() {
   return request('/api/xiaomi/status')
+}
+
+export function getMeshStatus({ signal } = {}) {
+  return request('/api/bluetooth/mesh/status', { timeout: 30000, signal })
+}
+
+export function startMeshSetup() {
+  return request('/api/bluetooth/mesh/setup', {
+    method: 'POST', body: { confirm: true }, timeout: 30000
+  })
 }
 
 export function login(username, password) {
