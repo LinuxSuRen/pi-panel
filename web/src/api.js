@@ -15,6 +15,7 @@ const ERROR_MESSAGES = {
   task_invalid: '定时任务参数不正确，请检查时间和重复方式',
   duration_invalid: '临时开启时长需要在 1 到 1440 分钟之间',
   settings_invalid: '系统设置参数不正确，请检查输入范围',
+  sso_invalid: '统一身份认证配置不正确，请检查 Issuer、回调地址和客户端凭据',
   mcp_unavailable: 'MCP 已通过启动参数禁用，请修改启动参数并重启服务',
   sensor_invalid: '传感器配置不正确，请检查名称、型号和 GPIO 引脚',
   sensor_missing: '传感器不存在或已被删除',
@@ -254,6 +255,14 @@ export async function updateMCP(enabled) {
     body: { enabled }
   })
   return payload.mcp
+}
+
+export async function updateSSO(config) {
+  const payload = await request('/api/settings/sso', {
+    method: 'PUT',
+    body: config
+  })
+  return payload.sso
 }
 
 export function getMCPToken() {

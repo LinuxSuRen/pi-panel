@@ -230,6 +230,21 @@ func (s *Store) SetMCPEnabled(enabled bool) error {
 	})
 }
 
+// UpdateSSO validates and persists the home-gate single sign-on configuration.
+func (s *Store) UpdateSSO(update settings.SSOUpdate) (settings.SSO, error) {
+	var next settings.SSO
+	err := s.update(func(d *Data) error {
+		value, err := update.Apply(d.Settings.SSO)
+		if err != nil {
+			return err
+		}
+		d.Settings.SSO = value
+		next = value
+		return nil
+	})
+	return next, err
+}
+
 // UpdateThermalProtection validates and persists user-editable thermal fields.
 func (s *Store) UpdateThermalProtection(update settings.ThermalUpdate) (settings.ThermalProtection, error) {
 	var next settings.ThermalProtection

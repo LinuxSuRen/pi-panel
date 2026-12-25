@@ -1,6 +1,6 @@
 <script setup>
 import { computed, nextTick, onMounted, reactive, ref } from 'vue'
-import { cancelPendingSwitch, confirmPendingSwitch, getMCPToken, getSettings, listPendingSwitches, updateMCP, updateSwitches, updateThermalProtection } from '../api'
+import { cancelPendingSwitch, confirmPendingSwitch, getMCPToken, getSettings, listPendingSwitches, updateMCP, updateSSO, updateSwitches, updateThermalProtection } from '../api'
 import { notify } from '../toast'
 
 const props = defineProps({
@@ -32,6 +32,18 @@ const formError = ref('')
 const settings = ref(null)
 const status = ref({})
 const form = reactive({ ...defaults })
+const sso = reactive({
+  enabled: false,
+  issuer: '',
+  client_id: '',
+  client_secret: '',
+  redirect_url: '',
+  allowed_groups: '',
+  dial_address: ''
+})
+const clientSecretSet = ref(false)
+const savingSSO = ref(false)
+const ssoError = ref('')
 
 const currentCelsius = computed(() => {
   const value = props.temperature && props.temperature.celsius
@@ -75,6 +87,17 @@ function apply(value) {
   form.cooldown_minutes = value.cooldown_minutes
 }
 
+function applySSO(value) {
+  sso.enabled = Boolean(value.enabled)
+  sso.issuer = value.issuer || ''
+  sso.client_id = value.client_id || ''
+  sso.client_secret = ''
+  sso.redirect_url = value.redirect_url || ''
+  sso.allowed_groups = value.allowed_groups || ''
+  sso.dial_address = value.dial_address || ''
+  clientSecretSet.value = Boolean(value.client_secret_set)
+}
+
 async function load() {
   loading.value = true
   loadError.value = ''
@@ -84,6 +107,7 @@ async function load() {
     status.value = payload.status || {}
     mcp.value = payload.mcp
     switchConfirm.value = Boolean(payload.switches && payload.switches.require_confirm)
+    applySSO(payload.sso || {})
     await refreshPendingSwitches()
   } catch (error) {
     if (!handleError(error)) loadError.value = error.message
@@ -244,6 +268,44 @@ async function save() {
     saving.value = false
   }
 }
+
+function isHTTPURL(value) {
+  return /^https?:\/\/.+/.test(value.trim())
+}
+
+function validateSSO() {
+  if (!sso.enabled) return ''
+  if (!isHTTPURL(sso.issuer)) return '请填写有效的 Issuer 地址（http(s)）'
+  if (!sso.client_id.trim()) return '请填写客户端 ID'
+  if (!sso.client_secret.trim() && !clientSecretSet.value) return '请填写客户端密钥'
+  if (!isHTTPURL(sso.redirect_url)) return '请填写有效的回调地址（http(s)）'
+  return ''
+}
+
+async function saveSSO() {
+  if (savingSSO.value) return
+  ssoError.value = validateSSO()
+  if (ssoError.value) return
+
+  savingSSO.value = true
+  try {
+    const updated = await updateSSO({
+      enabled: sso.enabled,
+      issuer: sso.issuer.trim(),
+      client_id: sso.client_id.trim(),
+      client_secret: sso.client_secret.trim(),
+      redirect_url: sso.redirect_url.trim(),
+      allowed_groups: sso.allowed_groups.trim(),
+      dial_address: sso.dial_address.trim()
+    })
+    applySSO(updated)
+    notify(sso.enabled ? '统一身份认证已开启，登录页将显示门户登录入口' : '统一身份认证已关闭')
+  } catch (error) {
+    if (!handleError(error)) ssoError.value = error.message
+  } finally {
+    savingSSO.value = false
+  }
+}
 </script>
 
 <template>
@@ -321,6 +383,74 @@ async function save() {
           <span>请手动复制以下配置</span>
           <textarea ref="manualMCPInput" :value="manualMCPConfig" readonly rows="10" @focus="$event.target.select()"></textarea>
         </label>
+      </section>
+      <section class="panel-card">
+        <div class="panel-card__head">
+          <div>
+            <h2>统一身份认证</h2>
+            <p class="muted">接入 home-gate 门户单点登录。开启后登录页才会出现「使用门户单点登录」，本地密码登录始终保留作为应急通道。保存后立即生效。</p>
+          </div>
+          <button
+            class="switch"
+            type="button"
+            role="switch"
+            aria-label="启用统一身份认证"
+            :aria-checked="sso.enabled ? 'true' : 'false'"
+            @click="sso.enabled = !sso.enabled"
+          >
+            <span class="switch__track"><span class="switch__thumb"></span></span>
+            <span class="switch__text">{{ sso.enabled ? '已开启' : '已关闭' }}</span>
+          </button>
+        </div>
+
+        <form class="task-form" @submit.prevent="saveSSO">
+          <div class="form-grid">
+            <label class="field">
+              <span>Issuer（门户地址）</span>
+              <input v-model="sso.issuer" type="url" placeholder="http://raspberrypi.local" :disabled="!sso.enabled" />
+            </label>
+            <label class="field">
+              <span>客户端 ID</span>
+              <input v-model="sso.client_id" type="text" placeholder="pi-panel" :disabled="!sso.enabled" />
+            </label>
+            <label class="field">
+              <span>客户端密钥</span>
+              <input
+                v-model="sso.client_secret"
+                type="password"
+                autocomplete="new-password"
+                :placeholder="clientSecretSet ? '已设置（留空保持不变）' : '输入 home-gate 分配的密钥'"
+                :disabled="!sso.enabled"
+              />
+            </label>
+            <label class="field">
+              <span>回调地址</span>
+              <input v-model="sso.redirect_url" type="url" placeholder="http://raspberrypi.local:18090/oauth/callback" :disabled="!sso.enabled" />
+            </label>
+            <label class="field">
+              <span>允许分组（可选，逗号分隔）</span>
+              <input v-model="sso.allowed_groups" type="text" placeholder="admin,ops" :disabled="!sso.enabled" />
+            </label>
+            <label class="field">
+              <span>拨号地址（可选）</span>
+              <input v-model="sso.dial_address" type="text" placeholder="192.168.1.2:80" :disabled="!sso.enabled" />
+            </label>
+          </div>
+
+          <p class="settings-hint">
+            Issuer 必须与 home-gate 的 -issuer 完全一致，回调地址必须与门户中注册的值逐字一致。
+            客户端密钥仅保存在面板数据目录（权限 0600），不会回显到浏览器。
+            若浏览器能解析门户域名而本机不能（常见 mDNS 场景），可在「拨号地址」填写本机可访问的 IP:端口。
+          </p>
+
+          <p v-if="ssoError" class="form-error" role="alert">{{ ssoError }}</p>
+
+          <div class="form-actions">
+            <button class="btn btn--primary" type="submit" :disabled="savingSSO">
+              {{ savingSSO ? '保存中…' : '保存设置' }}
+            </button>
+          </div>
+        </form>
       </section>
       <section class="panel-card">
         <div class="panel-card__head">

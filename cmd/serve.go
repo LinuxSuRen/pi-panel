@@ -24,7 +24,7 @@ import (
 	"github.com/LinuxSuRen/pi-panel/internal/scheduler"
 	"github.com/LinuxSuRen/pi-panel/internal/sensor"
 	"github.com/LinuxSuRen/pi-panel/internal/server"
-	"github.com/LinuxSuRen/pi-panel/internal/sso"
+	"github.com/LinuxSuRen/pi-panel/internal/settings"
 	"github.com/LinuxSuRen/pi-panel/internal/store"
 	"github.com/LinuxSuRen/pi-panel/internal/system"
 	"github.com/LinuxSuRen/pi-panel/internal/thermal"
@@ -156,8 +156,9 @@ func runServe(ctx context.Context, info BuildInfo, opts *serveOptions) error {
 		defer thermalMonitor.Stop()
 	}
 
-	ssoClient, err := configureSSO(runCtx, opts.sso)
-	if err != nil {
+	// Legacy SSO startup flags are migrated into the persisted settings so the
+	// UI becomes the source of truth going forward.
+	if err := applySSOFlags(st, opts.sso); err != nil {
 		return err
 	}
 
@@ -197,7 +198,6 @@ func runServe(ctx context.Context, info BuildInfo, opts *serveOptions) error {
 		Store:         st,
 		GPIO:          controller,
 		Sessions:      auth.NewSessions(server.SessionTTL),
-		SSO:           ssoClient,
 		WebFS:         web.Dist(),
 		PasswordFile:  auth.InitialPasswordPath(opts.dataDir),
 		Version:       info.Version,
@@ -218,6 +218,11 @@ func runServe(ctx context.Context, info BuildInfo, opts *serveOptions) error {
 	})
 	if err != nil {
 		return err
+	}
+	if err := srv.VerifySSO(runCtx); err != nil {
+		slog.Warn("home-gate 暂时不可达，单点登录将在门户恢复后自动重试", "error", err)
+	} else if srv.SSOEnabled() {
+		slog.Info("已启用 home-gate 单点登录", "issuer", st.Settings().SSO.Issuer)
 	}
 	defer func() {
 		if err := srv.Close(); err != nil {
@@ -318,33 +323,31 @@ func shutdownSystem(ctx context.Context, celsius float64) error {
 	return nil
 }
 
-func configureSSO(ctx context.Context, opts ssoOptions) (*sso.Client, error) {
+// applySSOFlags migrates legacy --sso-* startup flags into the persisted
+// settings. When the data directory already holds an SSO configuration, the
+// saved values win and the flags are ignored.
+func applySSOFlags(st *store.Store, opts ssoOptions) error {
 	if opts.issuer == "" && opts.clientID == "" && opts.clientSecret == "" &&
 		opts.redirectURL == "" && opts.allowedGroup == "" && opts.dialAddress == "" {
-		return nil, nil
+		return nil
 	}
-	var groups []string
-	for _, group := range strings.Split(opts.allowedGroup, ",") {
-		if trimmed := strings.TrimSpace(group); trimmed != "" {
-			groups = append(groups, trimmed)
-		}
+	current := st.Settings().SSO
+	if current.Issuer != "" || current.ClientID != "" {
+		slog.Warn("检测到 SSO 启动参数，但数据目录已保存统一身份认证配置，以已保存配置为准")
+		return nil
 	}
-	client, err := sso.New(sso.Config{
+	if _, err := st.UpdateSSO(settings.SSOUpdate{
+		Enabled:       true,
 		Issuer:        opts.issuer,
 		ClientID:      opts.clientID,
 		ClientSecret:  opts.clientSecret,
 		RedirectURL:   opts.redirectURL,
-		AllowedGroups: groups,
+		AllowedGroups: opts.allowedGroup,
 		DialAddress:   opts.dialAddress,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("配置单点登录: %w", err)
+	}); err != nil {
+		return fmt.Errorf("迁移单点登录启动参数: %w", err)
 	}
-	if err := client.Discover(ctx); err != nil {
-		return nil, fmt.Errorf("连接单点登录服务: %w", err)
-	}
-	slog.Info("已启用 home-gate 单点登录", "issuer", opts.issuer, "client_id", opts.clientID)
-	return client, nil
+	return nil
 }
 
 // parseMeshBackend validates --mesh-backend. GPIO and Bluetooth Mesh are
