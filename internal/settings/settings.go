@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net/url"
+	"strings"
 	"time"
 )
 
@@ -32,6 +34,7 @@ type Settings struct {
 	Thermal  ThermalProtection `json:"thermal"`
 	MCP      MCP               `json:"mcp"`
 	Switches Switches          `json:"switches"`
+	SSO      SSO               `json:"sso"`
 }
 
 // Switches controls how MCP switch operations are executed.
@@ -44,6 +47,77 @@ type Switches struct {
 // MCP controls whether the MCP endpoint accepts requests.
 type MCP struct {
 	Enabled bool `json:"enabled"`
+}
+
+// SSO configures the optional home-gate single sign-on login. When Enabled is
+// true the panel acts as an OIDC relying party and the login page shows the
+// portal login button. The client secret is persisted in the panel document
+// (written with mode 0600) but never returned by the settings API.
+type SSO struct {
+	Enabled       bool   `json:"enabled"`
+	Issuer        string `json:"issuer"`
+	ClientID      string `json:"client_id"`
+	ClientSecret  string `json:"client_secret"`
+	RedirectURL   string `json:"redirect_url"`
+	AllowedGroups string `json:"allowed_groups"`
+	DialAddress   string `json:"dial_address"`
+}
+
+// SSOUpdate carries a full replacement for the SSO section. ClientSecret is
+// left empty to keep the previously stored secret.
+type SSOUpdate struct {
+	Enabled       bool   `json:"enabled"`
+	Issuer        string `json:"issuer"`
+	ClientID      string `json:"client_id"`
+	ClientSecret  string `json:"client_secret"`
+	RedirectURL   string `json:"redirect_url"`
+	AllowedGroups string `json:"allowed_groups"`
+	DialAddress   string `json:"dial_address"`
+}
+
+// Apply validates and merges an update into the current configuration.
+func (u SSOUpdate) Apply(current SSO) (SSO, error) {
+	next := current
+	next.Enabled = u.Enabled
+	next.Issuer = strings.TrimSpace(u.Issuer)
+	next.ClientID = strings.TrimSpace(u.ClientID)
+	if secret := strings.TrimSpace(u.ClientSecret); secret != "" {
+		next.ClientSecret = secret
+	}
+	next.RedirectURL = strings.TrimSpace(u.RedirectURL)
+	next.AllowedGroups = strings.TrimSpace(u.AllowedGroups)
+	next.DialAddress = strings.TrimSpace(u.DialAddress)
+	if err := next.Validate(); err != nil {
+		return SSO{}, err
+	}
+	return next, nil
+}
+
+// Validate rejects incomplete or malformed configurations when SSO is enabled.
+// A disabled configuration may be empty or partial so that a user can turn the
+// feature off without first filling in every field.
+func (s SSO) Validate() error {
+	if !s.Enabled {
+		return nil
+	}
+	if !isHTTPURL(s.Issuer) {
+		return fmt.Errorf("%w：请填写有效的 Issuer 地址（http(s)）", ErrInvalid)
+	}
+	if s.ClientID == "" {
+		return fmt.Errorf("%w：请填写客户端 ID", ErrInvalid)
+	}
+	if s.ClientSecret == "" {
+		return fmt.Errorf("%w：请填写客户端密钥", ErrInvalid)
+	}
+	if !isHTTPURL(s.RedirectURL) {
+		return fmt.Errorf("%w：请填写有效的回调地址（http(s)）", ErrInvalid)
+	}
+	return nil
+}
+
+func isHTTPURL(raw string) bool {
+	u, err := url.Parse(raw)
+	return err == nil && u.Host != "" && (u.Scheme == "http" || u.Scheme == "https")
 }
 
 // ThermalProtection configures the high-temperature shutdown protection.

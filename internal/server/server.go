@@ -54,7 +54,6 @@ type Config struct {
 	Store         *store.Store
 	GPIO          gpio.Controller
 	Sessions      *auth.Sessions
-	SSO           *sso.Client
 	WebFS         fs.FS
 	PasswordFile  string
 	Version       string
@@ -120,6 +119,7 @@ type Server struct {
 	limiter             *loginLimiter
 	dummyHash           string
 	mcp                 http.Handler
+	ssoMgr              *sso.Manager
 	power               *powerRequests
 	bluetoothMu         sync.Mutex
 	bluetoothCandidates map[string]bluetooth.Candidate
@@ -201,6 +201,12 @@ func New(cfg Config) (*Server, error) {
 	if hash, err := auth.HashPassword("pi-panel-dummy-password"); err == nil {
 		s.dummyHash = hash
 	}
+	// The SSO client is owned by the server and follows the persisted system
+	// settings, so it can be enabled, disabled, or reconfigured from the UI.
+	s.ssoMgr = sso.NewManager()
+	if err := s.ssoMgr.Reload(ssoConfigFromSettings(cfg.Store.Settings().SSO)); err != nil {
+		return nil, fmt.Errorf("配置单点登录: %w", err)
+	}
 	if cfg.MCPToken != "" {
 		mcpSrv, err := mcpserver.New(mcpserver.Config{
 			Store:                cfg.Store,
@@ -245,6 +251,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("PUT /api/settings/thermal", s.requireAuth(s.handleUpdateThermal))
 	s.mux.HandleFunc("PUT /api/settings/mcp", s.requireAuth(s.handleUpdateMCP))
 	s.mux.HandleFunc("PUT /api/settings/switches", s.requireAuth(s.handleUpdateSwitches))
+	s.mux.HandleFunc("PUT /api/settings/sso", s.requireAuth(s.handleUpdateSSO))
 	s.mux.HandleFunc("GET /api/switches/pending", s.requireAuth(s.handlePendingSwitches))
 	s.mux.HandleFunc("POST /api/switches/pending/{id}/confirm", s.requireAuth(s.handleConfirmPendingSwitch))
 	s.mux.HandleFunc("DELETE /api/switches/pending/{id}", s.requireAuth(s.handleCancelPendingSwitch))
@@ -314,16 +321,52 @@ func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (s *Server) handleSSOInfo(w http.ResponseWriter, r *http.Request) {
-	autoLogin := s.cfg.SSO != nil
+	autoLogin := s.ssoEnabled()
 	if cookie, err := r.Cookie(ssoSkipCookie); err == nil && cookie.Value == "1" {
 		autoLogin = false
 	}
 	writeData(w, http.StatusOK, map[string]any{
-		"enabled":    s.cfg.SSO != nil,
+		"enabled":    s.ssoEnabled(),
 		"auto_login": autoLogin,
 		"login_url":  "/oauth/login",
 		"logout_url": "/oauth/logout",
 	})
+}
+
+// ssoClient returns the active SSO client, or nil when SSO is disabled.
+func (s *Server) ssoClient() *sso.Client { return s.ssoMgr.Client() }
+
+// ssoEnabled reports whether the persisted settings enabled SSO and the client
+// was built successfully.
+func (s *Server) ssoEnabled() bool { return s.ssoMgr.Enabled() }
+
+// SSOEnabled reports whether single sign-on is currently active. It is used at
+// startup to log the effective state.
+func (s *Server) SSOEnabled() bool { return s.ssoEnabled() }
+
+// VerifySSO performs a live provider discovery used at startup for logging.
+func (s *Server) VerifySSO(ctx context.Context) error { return s.ssoMgr.Verify(ctx) }
+
+// ssoConfigFromSettings converts persisted settings into an SSO client config.
+// A disabled configuration yields an empty config, which disables the client.
+func ssoConfigFromSettings(value settings.SSO) sso.Config {
+	if !value.Enabled {
+		return sso.Config{}
+	}
+	var groups []string
+	for _, group := range strings.Split(value.AllowedGroups, ",") {
+		if trimmed := strings.TrimSpace(group); trimmed != "" {
+			groups = append(groups, trimmed)
+		}
+	}
+	return sso.Config{
+		Issuer:        value.Issuer,
+		ClientID:      value.ClientID,
+		ClientSecret:  value.ClientSecret,
+		RedirectURL:   value.RedirectURL,
+		AllowedGroups: groups,
+		DialAddress:   value.DialAddress,
+	}
 }
 
 // skipSSOAutoLogin stops the browser from immediately retrying silent SSO
@@ -336,11 +379,12 @@ func (s *Server) skipSSOAutoLogin(w http.ResponseWriter) {
 }
 
 func (s *Server) handleSSOLogin(w http.ResponseWriter, r *http.Request) {
-	if s.cfg.SSO == nil {
+	client := s.ssoClient()
+	if client == nil {
 		http.NotFound(w, r)
 		return
 	}
-	target, err := s.cfg.SSO.Begin(r.Context(), r.URL.Query().Get("prompt"))
+	target, err := client.Begin(r.Context(), r.URL.Query().Get("prompt"))
 	if err != nil {
 		slog.Warn("start sso login", "error", err)
 		s.skipSSOAutoLogin(w)
@@ -351,7 +395,8 @@ func (s *Server) handleSSOLogin(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleSSOCallback(w http.ResponseWriter, r *http.Request) {
-	if s.cfg.SSO == nil {
+	client := s.ssoClient()
+	if client == nil {
 		http.NotFound(w, r)
 		return
 	}
@@ -364,7 +409,7 @@ func (s *Server) handleSSOCallback(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/?sso=skip", http.StatusFound)
 		return
 	}
-	identity, err := s.cfg.SSO.Complete(r.Context(), r.URL.Query().Get("state"), r.URL.Query().Get("code"))
+	identity, err := client.Complete(r.Context(), r.URL.Query().Get("state"), r.URL.Query().Get("code"))
 	if err != nil {
 		slog.Warn("complete sso login", "error", err)
 		s.skipSSOAutoLogin(w)
@@ -387,9 +432,9 @@ func (s *Server) handleSSOLogout(w http.ResponseWriter, r *http.Request) {
 		s.cfg.Sessions.Delete(cookie.Value)
 	}
 	s.setSessionCookie(w, r, "", -1)
-	if s.cfg.SSO != nil {
+	if s.ssoEnabled() {
 		s.skipSSOAutoLogin(w)
-		if target, err := s.cfg.SSO.LogoutURL(r.Context()); err == nil && target != "" {
+		if target, err := s.ssoClient().LogoutURL(r.Context()); err == nil && target != "" {
 			http.Redirect(w, r, target, http.StatusFound)
 			return
 		}
@@ -574,6 +619,32 @@ func (s *Server) handleUpdateSwitches(w http.ResponseWriter, r *http.Request) {
 	writeData(w, http.StatusOK, result)
 }
 
+func (s *Server) handleUpdateSSO(w http.ResponseWriter, r *http.Request) {
+	var update settings.SSOUpdate
+	if !decodeJSON(w, r, &update) {
+		return
+	}
+	stored, err := s.cfg.Store.UpdateSSO(update)
+	if err != nil {
+		if errors.Is(err, settings.ErrInvalid) {
+			writeError(w, http.StatusBadRequest, "settings_invalid")
+			return
+		}
+		slog.Error("save sso settings", "error", err)
+		writeError(w, http.StatusInternalServerError, "internal")
+		return
+	}
+	// Apply the change to the live client so the login page updates without a
+	// restart. The store already validated the shape, so this cannot fail on
+	// configuration; only on an unexpected internal error.
+	if err := s.ssoMgr.Reload(ssoConfigFromSettings(stored)); err != nil {
+		slog.Error("reload sso client", "error", err)
+		writeError(w, http.StatusInternalServerError, "internal")
+		return
+	}
+	writeData(w, http.StatusOK, s.settingsData())
+}
+
 func (s *Server) handleUpdateMCP(w http.ResponseWriter, r *http.Request) {
 	var update struct {
 		Enabled *bool `json:"enabled"`
@@ -622,6 +693,23 @@ func (s *Server) settingsData() map[string]any {
 			"enabled":   stored.MCP.Enabled && s.mcp != nil,
 			"available": s.mcp != nil,
 		},
+		"switches": stored.Switches,
+		"sso":      s.ssoData(),
+	}
+}
+
+// ssoData renders the persisted SSO settings without ever exposing the client
+// secret to the browser.
+func (s *Server) ssoData() map[string]any {
+	stored := s.cfg.Store.Settings().SSO
+	return map[string]any{
+		"enabled":           stored.Enabled,
+		"issuer":            stored.Issuer,
+		"client_id":         stored.ClientID,
+		"client_secret_set": stored.ClientSecret != "",
+		"redirect_url":      stored.RedirectURL,
+		"allowed_groups":    stored.AllowedGroups,
+		"dial_address":      stored.DialAddress,
 	}
 }
 
@@ -638,7 +726,7 @@ func (s *Server) systemData() map[string]any {
 		"commit":      s.cfg.Commit,
 		"build_date":  s.cfg.Date,
 		"started_at":  s.cfg.StartedAt.Format(time.RFC3339),
-		"sso_enabled": s.cfg.SSO != nil,
+		"sso_enabled": s.ssoEnabled(),
 		"board":       s.cfg.Board,
 		"temperature": s.cfg.Temperature(),
 		"buses":       s.cfg.Buses(),

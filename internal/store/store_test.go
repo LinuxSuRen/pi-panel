@@ -302,6 +302,49 @@ func TestMCPSettingsMigrationAndPersistence(t *testing.T) {
 	}
 }
 
+func TestSSOSettingsPersistence(t *testing.T) {
+	dir := t.TempDir()
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Settings().SSO.Enabled {
+		t.Fatal("SSO should default to disabled")
+	}
+	next, err := s.UpdateSSO(settings.SSOUpdate{
+		Enabled:      true,
+		Issuer:       "http://raspberrypi.local",
+		ClientID:     "pi-panel",
+		ClientSecret: "secret",
+		RedirectURL:  "http://raspberrypi.local:18090/oauth/callback",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !next.Enabled || next.ClientSecret != "secret" {
+		t.Fatalf("unexpected SSO settings: %+v", next)
+	}
+	reloaded, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := reloaded.Settings().SSO; !got.Enabled || got.ClientSecret != "secret" || got.ClientID != "pi-panel" {
+		t.Fatalf("SSO settings not reloaded: %+v", got)
+	}
+	// An empty secret keeps the previously stored value.
+	next, err = s.UpdateSSO(settings.SSOUpdate{Enabled: true, Issuer: "http://raspberrypi.local",
+		ClientID: "pi-panel", RedirectURL: "http://raspberrypi.local:18090/oauth/callback"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if next.ClientSecret != "secret" {
+		t.Fatalf("secret was not preserved: %+v", next)
+	}
+	if _, err := s.UpdateSSO(settings.SSOUpdate{Enabled: true}); !errors.Is(err, settings.ErrInvalid) {
+		t.Fatalf("incomplete SSO config = %v, want ErrInvalid", err)
+	}
+}
+
 func TestSensorCRUDPersists(t *testing.T) {
 	dir := t.TempDir()
 	s, err := Open(dir)

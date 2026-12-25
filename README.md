@@ -242,44 +242,33 @@ sudo systemctl restart pi-panel
 
 ## 接入 home-gate 单点登录
 
-SSO 默认关闭；配置后登录页会出现「使用门户单点登录」，本地密码登录仍可用作应急通道。面板本身仍是单管理员：门户账号登录后获得与本地管理员相同的权限，且不会被强制修改面板的本地初始密码。
+统一身份认证默认关闭；配置后登录页才会出现「使用门户单点登录」，本地密码登录仍可用作应急通道。面板本身仍是单管理员：门户账号登录后获得与本地管理员相同的权限，且不会被强制修改面板的本地初始密码。
 
 前置条件：home-gate 已运行，并设置了稳定的 `-issuer`（例如 `http://raspberrypi.local`）；其管理员密码已修改，且希望登录的用户有相应分组。
 
-1. 在 home-gate 中注册客户端，回调地址必须与面板对外地址完全一致：
+**推荐方式：在「系统设置」页配置**。登录面板后进入「系统设置 → 统一身份认证」，先到 home-gate 注册一个客户端（回调地址必须与面板对外地址完全一致）：
 
-   ```bash
-   # 先通过 home-gate 管理界面或 API 申请 initial access token
-   curl -X POST http://raspberrypi.local/oauth2/register \
-     -H "Authorization: Bearer <initial-token>" \
-     -H 'Content-Type: application/json' \
-     -d '{
-       "client_name": "pi-panel",
-       "redirect_uris": ["http://raspberrypi.local:18090/oauth/callback"],
-       "scope": "openid profile email",
-       "token_endpoint_auth_method": "client_secret_basic",
-       "portal_url": "http://raspberrypi.local:18090"
-     }'
-   ```
+```bash
+# 先通过 home-gate 管理界面或 API 申请 initial access token
+curl -X POST http://raspberrypi.local/oauth2/register \
+  -H "Authorization: Bearer <initial-token>" \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "client_name": "pi-panel",
+    "redirect_uris": ["http://raspberrypi.local:18090/oauth/callback"],
+    "scope": "openid profile email",
+    "token_endpoint_auth_method": "client_secret_basic"
+  }'
+```
 
-   保存响应中的 `client_id` 与 `client_secret`（secret 只返回一次）。
+把响应中的 `client_id` 与 `client_secret`（secret 只返回一次）填到设置页，打开开关并保存。保存后立即生效：登录页出现门户登录按钮，`GET /api/sso` 返回 `{"data":{"enabled":true,...}}`。客户端密钥只保存在面板数据目录（权限 `0600`），不会回显到浏览器；留空保持不变。
 
-2. 给 `pi-panel serve` 增加启动参数。secret 建议通过环境变量提供，避免出现在进程参数中：
+- **Issuer**：与 home-gate 的 `-issuer` 完全一致，例如 `http://raspberrypi.local`。
+- **回调地址**：与门户中注册的回调地址逐字一致，例如 `http://raspberrypi.local:18090/oauth/callback`。
+- **允许分组（可选）**：逗号分隔，例如 `admin,ops`，限制允许登录的门户分组。
+- **拨号地址（可选）**：如果浏览器能解析 `raspberrypi.local` 而 Pi 本机不能（常见 mDNS 场景），保留 Issuer 为浏览器地址，并填写本机可访问的 `192.168.1.2:80`；面板后端的发现/令牌请求会拨号到该地址，但发给浏览器的授权地址仍是 Issuer 主机名。
 
-   ```bash
-   pi-panel serve --listen 0.0.0.0:18090 \
-     --data-dir /var/lib/pi-panel \
-     --sso-issuer http://raspberrypi.local \
-     --sso-client-id '<client_id>' \
-     --sso-redirect-url http://raspberrypi.local:18090/oauth/callback \
-     --sso-client-secret '<client_secret>'
-   ```
-
-   systemd 用户服务可用同名的 `PI_PANEL_SSO_ISSUER`、`PI_PANEL_SSO_CLIENT_ID`、`PI_PANEL_SSO_CLIENT_SECRET`、`PI_PANEL_SSO_REDIRECT_URL` 环境变量。可选 `--sso-allowed-group admin,ops`（逗号分隔）限制允许登录的门户分组。
-
-   如果浏览器能解析 `raspberrypi.local` 而 Pi 本机不能（常见 mDNS 场景），保留 issuer 为浏览器地址，并额外指定 `--sso-dial 192.168.1.2:80`（或 `PI_PANEL_SSO_DIAL`）：面板后端的发现/令牌请求会拨号到该地址，但发给浏览器的授权地址仍是 issuer 主机名，门户会话因此可以直接复用。
-
-3. 重启面板并验证：`GET /api/sso` 返回 `{"data":{"enabled":true,...}}`，登录页出现门户登录按钮。点击后如已在 home-gate 登录会直接跳回面板，否则先到门户登录。
+**兼容方式：启动参数（迁移到设置）**。仍支持 `--sso-*` 启动参数和同名 `PI_PANEL_SSO_*` 环境变量，但只作为首次引导：面板启动时会把它们写入数据目录的「统一身份认证」设置并开启，此后以「系统设置」页保存的值为准。可选参数 `--sso-allowed-group admin,ops`（逗号分隔）限制允许登录的分组。
 
 已登录门户的用户打开面板时会**自动登录**：面板先用 `prompt=none` 静默探测门户会话，有会话就直接回调建立本地会话，没有会话则停留在面板登录页（仍可点按钮进入门户登录或直接使用本地密码）。失败或跳过探测后 5 分钟内不会反复自动跳转。
 
@@ -383,14 +372,14 @@ pi-panel version
 | `--debug` | `false` | 输出调试日志 |
 | `--mcp` | `true` | 启用 MCP 服务（Streamable HTTP，位于 `/mcp`）；`--mcp=false` 关闭 |
 | `--mcp-token` | 空 | MCP 访问令牌，建议用 `PI_PANEL_MCP_TOKEN` 提供；留空时自动生成并保存到数据目录 |
-| `--sso-issuer` | 空 | home-gate 的 issuer；留空表示关闭 SSO |
+| `--sso-issuer` | 空 | home-gate 的 issuer；与下方参数一起作为首次引导，写入「统一身份认证」设置并开启 |
 | `--sso-client-id` | 空 | OIDC 客户端 ID |
 | `--sso-client-secret` | 空 | OIDC 客户端密钥，建议用 `PI_PANEL_SSO_CLIENT_SECRET` 提供 |
 | `--sso-redirect-url` | 空 | 与 home-gate 注册的回调地址完全一致 |
 | `--sso-allowed-group` | 空 | 允许的门户分组，逗号分隔；留空表示不限制 |
 | `--sso-dial` | 空 | 将后端 SSO 请求强制拨号到 `host:port`，浏览器看到的 issuer 不变 |
 
-SSO 参数也支持对应的 `PI_PANEL_SSO_ISSUER`、`PI_PANEL_SSO_CLIENT_ID`、`PI_PANEL_SSO_CLIENT_SECRET`、`PI_PANEL_SSO_REDIRECT_URL`、`PI_PANEL_SSO_ALLOWED_GROUP`、`PI_PANEL_SSO_DIAL` 环境变量。
+SSO 参数也支持对应的 `PI_PANEL_SSO_ISSUER`、`PI_PANEL_SSO_CLIENT_ID`、`PI_PANEL_SSO_CLIENT_SECRET`、`PI_PANEL_SSO_REDIRECT_URL`、`PI_PANEL_SSO_ALLOWED_GROUP`、`PI_PANEL_SSO_DIAL` 环境变量。这些参数只用于首次引导：面板会把它们迁移到数据目录的「统一身份认证」设置，之后以「系统设置」页保存的值为准。
 
 版本号由构建时注入，`pi-panel version` 与 Release tag、容器镜像 tag 同源。
 
@@ -409,9 +398,10 @@ SSO 参数也支持对应的 `PI_PANEL_SSO_ISSUER`、`PI_PANEL_SSO_CLIENT_ID`、
 | `POST` | `/api/logout` | 退出登录 |
 | `GET` | `/api/me` | 当前用户与是否必须改密 |
 | `PUT` | `/api/password` | 修改密码，参数 `current_password`、`new_password` |
-| `GET` | `/api/settings` | 系统设置与保护状态：`thermal` 为高温配置，`status` 为运行时检测结果，`mcp` 包含 `enabled` 和 `available`（是否允许通过设置启用） |
+| `GET` | `/api/settings` | 系统设置与保护状态：`thermal` 为高温配置，`status` 为运行时检测结果，`mcp` 包含 `enabled` 和 `available`，`switches` 为二次确认开关，`sso` 为统一身份认证配置（不含客户端密钥，仅回传 `client_secret_set`） |
 | `PUT` | `/api/settings/thermal` | 修改高温保护，参数 `enabled`、`shutdown_celsius`、`resume_celsius`、`sample_seconds`、`sustained_readings`、`cooldown_minutes`，可只提交部分字段 |
 | `PUT` | `/api/settings/mcp` | 修改 MCP 开关，参数 `enabled`；启动参数强制禁用时返回 409 |
+| `PUT` | `/api/settings/sso` | 修改统一身份认证，参数 `enabled`、`issuer`、`client_id`、`client_secret`（留空保持不变）、`redirect_url`、`allowed_groups`、`dial_address`；保存后立即生效 |
 | `GET` | `/api/settings/mcp/token` | 已登录管理员获取 MCP 令牌，用于生成客户端配置；启动参数强制禁用时返回 409，响应不缓存 |
 | `GET` | `/api/system` | 主机名、后端、版本、`board`（型号、修订版本、处理器、内存、制造商、排针数量与完整 `pinout`）、`temperature`（`celsius`、`source`）和 `buses`（I2C / SPI / UART 状态） |
 | `GET` | `/api/dashboard` | 首页完整快照：`system`、`metrics`、`gpios`、`sensors` 与采样时间 `at` |

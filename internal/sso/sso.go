@@ -585,3 +585,58 @@ func sameOrigin(issuer, endpoint string) error {
 	}
 	return nil
 }
+
+// Manager owns a mutable SSO client so that runtime settings changes can
+// enable, disable, or reconfigure single sign-on without a process restart.
+type Manager struct {
+	mu sync.RWMutex
+	c  *Client
+}
+
+// NewManager returns a manager with SSO disabled until Reload is called.
+func NewManager() *Manager { return &Manager{} }
+
+// Client returns the active client, or nil when SSO is disabled.
+func (m *Manager) Client() *Client {
+	if m == nil {
+		return nil
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.c
+}
+
+// Enabled reports whether a client is currently configured.
+func (m *Manager) Enabled() bool { return m.Client() != nil }
+
+// Reload rebuilds the client from cfg without contacting the IdP. An empty
+// config (no issuer, client ID, or secret) disables SSO.
+func (m *Manager) Reload(cfg Config) error {
+	if cfg.Issuer == "" && cfg.ClientID == "" && cfg.ClientSecret == "" {
+		m.set(nil)
+		return nil
+	}
+	client, err := New(cfg)
+	if err != nil {
+		return err
+	}
+	m.set(client)
+	return nil
+}
+
+// Verify runs a live provider discovery against the active client. It is used
+// at startup to log misconfiguration without failing, since the client also
+// discovers lazily on first use.
+func (m *Manager) Verify(ctx context.Context) error {
+	client := m.Client()
+	if client == nil {
+		return nil
+	}
+	return client.Discover(ctx)
+}
+
+func (m *Manager) set(client *Client) {
+	m.mu.Lock()
+	m.c = client
+	m.mu.Unlock()
+}

@@ -11,7 +11,7 @@ import (
 
 	"github.com/LinuxSuRen/pi-panel/internal/auth"
 	"github.com/LinuxSuRen/pi-panel/internal/gpio"
-	"github.com/LinuxSuRen/pi-panel/internal/sso"
+	"github.com/LinuxSuRen/pi-panel/internal/settings"
 	"github.com/LinuxSuRen/pi-panel/internal/store"
 )
 
@@ -58,18 +58,18 @@ func TestSSOEndpointsWhenConfigured(t *testing.T) {
 	if err := st.BootstrapAdmin("admin", hash); err != nil {
 		t.Fatal(err)
 	}
-	client, err := sso.New(sso.Config{
+	if _, err := st.UpdateSSO(settings.SSOUpdate{
+		Enabled:      true,
 		Issuer:       gate.URL,
 		ClientID:     "pi-panel",
 		ClientSecret: "secret",
 		RedirectURL:  "http://panel.test/oauth/callback",
-	})
-	if err != nil {
+	}); err != nil {
 		t.Fatal(err)
 	}
 	srv, err := New(Config{
 		Store: st, GPIO: gpio.NewMock(), Sessions: auth.NewSessions(time.Hour),
-		SSO: client, Version: "test", StartedAt: time.Now(),
+		Version: "test", StartedAt: time.Now(),
 	})
 	if err != nil {
 		t.Fatal(err)

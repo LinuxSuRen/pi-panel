@@ -76,3 +76,59 @@ func TestSettingsClone(t *testing.T) {
 }
 
 func ptr[T any](value T) *T { return &value }
+
+func TestSSOValidation(t *testing.T) {
+	valid := SSO{
+		Enabled:      true,
+		Issuer:       "http://raspberrypi.local",
+		ClientID:     "pi-panel",
+		ClientSecret: "secret",
+		RedirectURL:  "http://raspberrypi.local:18090/oauth/callback",
+	}
+	if err := valid.Validate(); err != nil {
+		t.Fatalf("valid SSO rejected: %v", err)
+	}
+
+	// A disabled configuration may be empty.
+	if err := (SSO{}).Validate(); err != nil {
+		t.Fatalf("disabled SSO rejected: %v", err)
+	}
+
+	cases := []struct {
+		name string
+		ss   SSO
+	}{
+		{name: "missing issuer", ss: func() SSO { v := valid; v.Issuer = ""; return v }()},
+		{name: "bad issuer scheme", ss: func() SSO { v := valid; v.Issuer = "ftp://host"; return v }()},
+		{name: "missing client id", ss: func() SSO { v := valid; v.ClientID = ""; return v }()},
+		{name: "missing secret", ss: func() SSO { v := valid; v.ClientSecret = ""; return v }()},
+		{name: "missing redirect", ss: func() SSO { v := valid; v.RedirectURL = ""; return v }()},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := tc.ss.Validate(); !errors.Is(err, ErrInvalid) {
+				t.Fatalf("Validate = %v, want ErrInvalid", err)
+			}
+		})
+	}
+}
+
+func TestSSOUpdateKeepsSecretWhenEmpty(t *testing.T) {
+	current := SSO{Enabled: true, ClientSecret: "kept-secret"}
+	next, err := (SSOUpdate{Enabled: true, Issuer: "http://issuer", ClientID: "id",
+		RedirectURL: "http://issuer/cb", ClientSecret: "  "}).Apply(current)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if next.ClientSecret != "kept-secret" {
+		t.Fatalf("secret was not kept: %q", next.ClientSecret)
+	}
+	next, err = (SSOUpdate{Enabled: true, Issuer: "http://issuer", ClientID: "id",
+		RedirectURL: "http://issuer/cb", ClientSecret: "new-secret"}).Apply(current)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if next.ClientSecret != "new-secret" {
+		t.Fatalf("secret was not replaced: %q", next.ClientSecret)
+	}
+}
